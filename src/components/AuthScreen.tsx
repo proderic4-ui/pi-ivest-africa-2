@@ -22,7 +22,11 @@ import {
   registerLocalReferral,
 } from '../lib/referrals';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { findSponsorHierarchy, saveUserReferralFieldsResilient } from '../lib/supabaseHelpers';
+import {
+  findSponsorHierarchy,
+  recordReferralLinkResilient,
+  saveUserReferralFieldsResilient,
+} from '../lib/supabaseHelpers';
 import { Country } from '../types';
 import { PiLogo } from './PiLogo';
 
@@ -203,6 +207,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             sponsorL3Id: sponsorL3Id || null,
             password,
           });
+          if (sponsorId) {
+            await recordReferralLinkResilient(supabase, {
+              parrainId: sponsorId,
+              filleulId: data.user.id,
+              codeUtilise: resolvedSponsorCode || null,
+              date: data.user.created_at || new Date().toISOString(),
+            });
+          }
         }
 
         onSuccess('Inscription réussie ! Bonus de bienvenue de 1 000 XOF crédité.');

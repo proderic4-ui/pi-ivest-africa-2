@@ -8,11 +8,13 @@ import {
   Ban,
   BarChart3,
   Bell,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Crown,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -27,6 +29,7 @@ import {
   ShieldCheck,
   Trash2,
   TrendingUp,
+  Trophy,
   User,
   Users,
   Wallet,
@@ -163,6 +166,61 @@ function getUserBalance(user) {
   return Number.isFinite(num) ? num : 0;
 }
 
+const VALIDATED_DEPOSIT_TYPES = new Set(['deposit', 'recharge']);
+const VALIDATED_TX_STATUSES = new Set([
+  'success',
+  'completed',
+  'approved',
+  'paid',
+  'validé',
+  'valide',
+]);
+
+function isValidatedDepositTx(tx) {
+  const type = String(tx?.type || '').toLowerCase();
+  const status = String(tx?.status || '').toLowerCase();
+  return VALIDATED_DEPOSIT_TYPES.has(type) && VALIDATED_TX_STATUSES.has(status);
+}
+
+function isValidatedCommissionTx(tx) {
+  const type = String(tx?.type || '').toLowerCase();
+  const status = String(tx?.status || '').toLowerCase();
+  return type === 'commission' && VALIDATED_TX_STATUSES.has(status);
+}
+
+function getLeaderboardPeriodStartMs(period) {
+  const now = new Date();
+  if (period === 'today') {
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  }
+  if (period === 'week') {
+    const day = now.getDay();
+    const diffToMonday = day === 0 ? 6 : day - 1;
+    return new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - diffToMonday
+    ).getTime();
+  }
+  if (period === 'month') {
+    return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  }
+  return null;
+}
+
+function csvSafeCell(value) {
+  const raw = String(value ?? '');
+  const neutralized = /^[\s]*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+function getRankMedal(rank) {
+  if (rank === 1) return '🥇';
+  if (rank === 2) return '🥈';
+  if (rank === 3) return '🥉';
+  return null;
+}
+
 /**
  * @param {{
  *   currentProfile?: any,
@@ -193,10 +251,17 @@ export default function Admin({
   const [users, setUsers] = useState([]);
   const [userPlans, setUserPlans] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [referrals, setReferrals] = useState([]);
 
   const [userSearch, setUserSearch] = useState('');
   const [userSortBy, setUserSortBy] = useState('recent'); // 'recent' | 'team_desc'
   const [withdrawalFilter, setWithdrawalFilter] = useState('all');
+
+  // Classement Parrainage / Top Inviteurs
+  const [leaderboardPeriod, setLeaderboardPeriod] = useState('all'); // 'today' | 'week' | 'month' | 'all'
+  const [leaderboardSearch, setLeaderboardSearch] = useState('');
+  const [selectedSponsorEntry, setSelectedSponsorEntry] = useState(null);
+  const [sponsorDetailShowAll, setSponsorDetailShowAll] = useState(false);
 
   // Modales Actions Utilisateurs
   const [balanceModalUser, setBalanceModalUser] = useState(null);
@@ -320,7 +385,7 @@ export default function Admin({
       const silent = Boolean(options?.silent);
       if (!silent) setLoading(true);
       try {
-        const [profilesRes, plansRes, txRes] = await Promise.all([
+        const [profilesRes, plansRes, txRes, referralsRes] = await Promise.all([
           supabase
             .from('profiles')
             .select('*')
@@ -331,6 +396,10 @@ export default function Admin({
             .order('created_at', { ascending: false }),
           supabase
             .from('transactions')
+            .select('*')
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('referrals')
             .select('*')
             .order('created_at', { ascending: false }),
         ]);
@@ -354,6 +423,10 @@ export default function Admin({
         } else {
           setTransactions(txRes.data || []);
         }
+
+        if (!referralsRes.error && Array.isArray(referralsRes.data)) {
+          setReferrals(referralsRes.data);
+        }
       } catch (err) {
         if (!silent) {
           notifyError(err instanceof Error ? err.message : 'Erreur de chargement admin.');
@@ -371,7 +444,7 @@ export default function Admin({
     }
   }, [isAdminAuthorized, fetchAdminData]);
 
-  // Abonnement Supabase Realtime + rafraîchissement automatique pour les nouveaux retraits
+  // Abonnement Supabase Realtime + rafraîchissement automatique pour les nouveaux retraits et parrainages
   useEffect(() => {
     if (!isAdminAuthorized) return;
 
@@ -387,6 +460,13 @@ export default function Admin({
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'profiles' },
+        () => {
+          fetchAdminData({ silent: true });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'referrals' },
         () => {
           fetchAdminData({ silent: true });
         }
@@ -675,6 +755,292 @@ export default function Admin({
     }
     return map;
   }, [users]);
+
+  const validatedDepositsByUser = useMemo(() => {
+    const map = {};
+    for (const tx of transactions) {
+      if (!tx.user_id || !isValidatedDepositTx(tx)) continue;
+      const amt = Number(tx.amount || 0);
+      if (!Number.isFinite(amt) || amt <= 0) continue;
+      if (!map[tx.user_id]) {
+        map[tx.user_id] = {
+          totalAmount: 0,
+          hasDeposited: false,
+          isActive2000: false,
+          txCount: 0,
+        };
+      }
+      map[tx.user_id].totalAmount += amt;
+      map[tx.user_id].hasDeposited = true;
+      map[tx.user_id].txCount += 1;
+      if (amt >= 2000) {
+        map[tx.user_id].isActive2000 = true;
+      }
+    }
+    return map;
+  }, [transactions]);
+
+  const commissionTxsByUser = useMemo(() => {
+    const map = {};
+    for (const tx of transactions) {
+      if (!tx.user_id || !isValidatedCommissionTx(tx)) continue;
+      const amt = Number(tx.amount || 0);
+      if (!Number.isFinite(amt) || amt <= 0) continue;
+      if (!map[tx.user_id]) map[tx.user_id] = [];
+      map[tx.user_id].push({
+        amount: amt,
+        createdAtMs: new Date(tx.created_at || 0).getTime() || 0,
+      });
+    }
+    return map;
+  }, [transactions]);
+
+  // Liens de parrainage dédupliqués strictement : 1 filleul = 1 parrain unique (table `referrals` + repli `profiles`)
+  const deduplicatedReferralEdges = useMemo(() => {
+    const aliasToUserId = new Map();
+    for (const u of users) {
+      const resolvedCode = resolveUserInviteCode(u);
+      const digits = String(u.phone || '').replace(/\D/g, '');
+      const fallbackPia = digits.length >= 4 ? `PIA${digits.slice(-4)}` : '';
+      const candidates = [
+        normalizeInviteCode(resolvedCode),
+        normalizeInviteCode(u.referral_code),
+        normalizeInviteCode(u.invite_code),
+        fallbackPia,
+        normalizeInviteCode(u.id),
+      ].filter(Boolean);
+
+      for (const alias of candidates) {
+        if (!aliasToUserId.has(alias)) {
+          aliasToUserId.set(alias, u.id);
+        }
+      }
+    }
+
+    const edgeByFilleulId = new Map();
+
+    // 1. Priorité à la table `public.referrals`
+    const sortedReferrals = [...referrals].sort(
+      (a, b) =>
+        new Date(a.date || a.created_at || 0).getTime() -
+        new Date(b.date || b.created_at || 0).getTime()
+    );
+    for (const row of sortedReferrals) {
+      const parrainId = row.parrain_id;
+      const filleulId = row.filleul_id;
+      if (!parrainId || !filleulId || parrainId === filleulId) continue;
+      if (!usersById[parrainId] || !usersById[filleulId]) continue;
+      if (edgeByFilleulId.has(filleulId)) continue;
+
+      const inviteDate = row.date || row.created_at || usersById[filleulId].created_at;
+      const inviteMs = new Date(inviteDate || 0).getTime() || 0;
+      edgeByFilleulId.set(filleulId, {
+        parrainId,
+        filleulId,
+        inviteDate,
+        inviteMs,
+        codeUsed: row.code_utilise || null,
+      });
+    }
+
+    // 2. Repli depuis `public.profiles` pour les comptes non encore backfillés dans `referrals`
+    for (const candidate of users) {
+      if (edgeByFilleulId.has(candidate.id)) continue;
+
+      let parrainId = null;
+      if (candidate.sponsor_id && candidate.sponsor_id !== candidate.id && usersById[candidate.sponsor_id]) {
+        parrainId = candidate.sponsor_id;
+      } else {
+        const refCode = normalizeInviteCode(
+          candidate.referred_by || candidate.invitation_code || candidate.sponsor_code
+        );
+        if (refCode && aliasToUserId.has(refCode)) {
+          const matchedId = aliasToUserId.get(refCode);
+          if (matchedId && matchedId !== candidate.id) {
+            parrainId = matchedId;
+          }
+        }
+      }
+
+      if (!parrainId || !usersById[parrainId]) continue;
+
+      const inviteDate = candidate.created_at;
+      const inviteMs = new Date(inviteDate || 0).getTime() || 0;
+      edgeByFilleulId.set(candidate.id, {
+        parrainId,
+        filleulId: candidate.id,
+        inviteDate,
+        inviteMs,
+        codeUsed:
+          candidate.referred_by ||
+          candidate.invitation_code ||
+          candidate.sponsor_code ||
+          null,
+      });
+    }
+
+    return Array.from(edgeByFilleulId.values());
+  }, [referrals, users, usersById]);
+
+  const leaderboardData = useMemo(() => {
+    const periodStartMs = getLeaderboardPeriodStartMs(leaderboardPeriod);
+    const bySponsorAllTime = new Map();
+    const bySponsorPeriod = new Map();
+
+    const buildFilleulItem = (edge) => {
+      const filleul = usersById[edge.filleulId];
+      const fCountry = findCountryByInput(filleul?.country, filleul?.phone);
+      const fDep = validatedDepositsByUser[edge.filleulId] || {
+        totalAmount: 0,
+        hasDeposited: false,
+        isActive2000: false,
+        txCount: 0,
+      };
+      const countryName = filleul?.country || fCountry?.name || 'Zone XOF';
+      return {
+        id: edge.filleulId,
+        displayName:
+          filleul?.full_name ||
+          filleul?.name ||
+          `Membre ${countryName}`,
+        displayPhone: formatDisplayPhone(filleul?.phone || '', filleul?.country),
+        rawPhone: String(filleul?.phone || ''),
+        flag: fCountry?.flag || '🌍',
+        countryName,
+        inviteDate: edge.inviteDate || filleul?.created_at || null,
+        inviteMs: edge.inviteMs || 0,
+        hasDeposited: fDep.hasDeposited,
+        isActive2000: fDep.isActive2000,
+        totalDeposited: fDep.totalAmount,
+      };
+    };
+
+    for (const edge of deduplicatedReferralEdges) {
+      const item = buildFilleulItem(edge);
+
+      if (!bySponsorAllTime.has(edge.parrainId)) {
+        bySponsorAllTime.set(edge.parrainId, []);
+      }
+      bySponsorAllTime.get(edge.parrainId).push(item);
+
+      if (periodStartMs === null || edge.inviteMs >= periodStartMs) {
+        if (!bySponsorPeriod.has(edge.parrainId)) {
+          bySponsorPeriod.set(edge.parrainId, []);
+        }
+        bySponsorPeriod.get(edge.parrainId).push(item);
+      }
+    }
+
+    const entries = [];
+    for (const [parrainId, periodFilleuls] of bySponsorPeriod.entries()) {
+      const parrain = usersById[parrainId];
+      if (!parrain || periodFilleuls.length === 0) continue;
+
+      const sortedPeriodFilleuls = [...periodFilleuls].sort(
+        (a, b) => b.inviteMs - a.inviteMs
+      );
+      const sortedAllFilleuls = [...(bySponsorAllTime.get(parrainId) || periodFilleuls)].sort(
+        (a, b) => b.inviteMs - a.inviteMs
+      );
+
+      const pCountry = findCountryByInput(parrain.country, parrain.phone);
+      const countryName = parrain.country || pCountry?.name || 'Zone XOF';
+      const displayName =
+        parrain.full_name || parrain.name || `Membre ${countryName}`;
+      const displayPhone = formatDisplayPhone(parrain.phone || '', parrain.country);
+      const inviteCode = resolveUserInviteCode(parrain);
+
+      const activeInvitesCount = sortedPeriodFilleuls.filter((f) => f.isActive2000).length;
+      const totalFilleulDeposits = sortedPeriodFilleuls.reduce(
+        (sum, f) => sum + Number(f.totalDeposited || 0),
+        0
+      );
+
+      const realCommTxs = commissionTxsByUser[parrainId] || [];
+      const periodCommSum = realCommTxs
+        .filter((c) => periodStartMs === null || c.createdAtMs >= periodStartMs)
+        .reduce((sum, c) => sum + c.amount, 0);
+
+      const commissionEarned =
+        periodStartMs === null
+          ? Math.max(periodCommSum, Number(parrain.total_commissions || 0))
+          : periodCommSum;
+
+      const lastInviteMs = sortedPeriodFilleuls[0]?.inviteMs || 0;
+      const lastInviteDate = sortedPeriodFilleuls[0]?.inviteDate || null;
+
+      entries.push({
+        parrainId,
+        parrain,
+        displayName,
+        displayPhone,
+        rawPhone: String(parrain.phone || ''),
+        flag: pCountry?.flag || '🌍',
+        countryName,
+        inviteCode,
+        invitesCount: sortedPeriodFilleuls.length,
+        activeInvitesCount,
+        totalFilleulDeposits,
+        commissionEarned,
+        lastInviteDate,
+        lastInviteMs,
+        filleuls: sortedPeriodFilleuls,
+        allFilleuls: sortedAllFilleuls,
+      });
+    }
+
+    entries.sort((a, b) => {
+      if (b.invitesCount !== a.invitesCount) return b.invitesCount - a.invitesCount;
+      if (b.activeInvitesCount !== a.activeInvitesCount) {
+        return b.activeInvitesCount - a.activeInvitesCount;
+      }
+      if (b.totalFilleulDeposits !== a.totalFilleulDeposits) {
+        return b.totalFilleulDeposits - a.totalFilleulDeposits;
+      }
+      return b.lastInviteMs - a.lastInviteMs;
+    });
+
+    return entries.map((entry, idx) => ({
+      ...entry,
+      rank: idx + 1,
+    }));
+  }, [
+    deduplicatedReferralEdges,
+    leaderboardPeriod,
+    usersById,
+    validatedDepositsByUser,
+    commissionTxsByUser,
+  ]);
+
+  const filteredLeaderboard = useMemo(() => {
+    const q = leaderboardSearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    if (!q) return leaderboardData;
+
+    return leaderboardData.filter((entry) => {
+      const nameMatch = entry.displayName.toLowerCase().includes(q);
+      const phoneMatch =
+        entry.displayPhone.toLowerCase().includes(q) ||
+        entry.rawPhone.toLowerCase().includes(q) ||
+        (qDigits.length >= 2 && entry.rawPhone.replace(/\D/g, '').includes(qDigits));
+      const countryMatch = entry.countryName.toLowerCase().includes(q);
+      const codeMatch = entry.inviteCode.toLowerCase().includes(q);
+      return nameMatch || phoneMatch || countryMatch || codeMatch;
+    });
+  }, [leaderboardData, leaderboardSearch]);
+
+  const leaderboardSummary = useMemo(() => {
+    return filteredLeaderboard.reduce(
+      (acc, entry) => {
+        acc.sponsorsCount += 1;
+        acc.totalInvites += entry.invitesCount;
+        acc.totalActiveInvites += entry.activeInvitesCount;
+        acc.totalDeposits += entry.totalFilleulDeposits;
+        return acc;
+      },
+      { sponsorsCount: 0, totalInvites: 0, totalActiveInvites: 0, totalDeposits: 0 }
+    );
+  }, [filteredLeaderboard]);
 
   // Son, vibration et titre de l'onglet dès qu'un nouveau retrait arrive
   useEffect(() => {
@@ -975,6 +1341,11 @@ export default function Admin({
           return;
         }
 
+        await supabase
+          .from('referrals')
+          .delete()
+          .or(`parrain_id.eq.${targetUserId},filleul_id.eq.${targetUserId}`);
+
         const { error: profileDeleteErr } = await supabase
           .from('profiles')
           .delete()
@@ -994,6 +1365,9 @@ export default function Admin({
       setUsers((prev) => prev.filter((u) => u.id !== targetUserId));
       setUserPlans((prev) => prev.filter((p) => p.user_id !== targetUserId));
       setTransactions((prev) => prev.filter((t) => t.user_id !== targetUserId));
+      setReferrals((prev) =>
+        prev.filter((r) => r.parrain_id !== targetUserId && r.filleul_id !== targetUserId)
+      );
 
       setDeleteModalUser(null);
       notifySuccess('Le compte utilisateur a été supprimé avec succès.');
@@ -1002,6 +1376,56 @@ export default function Admin({
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleExportLeaderboardCsv = () => {
+    if (filteredLeaderboard.length === 0) {
+      notifyError('Aucune donnée de classement à exporter pour ce filtre.');
+      return;
+    }
+
+    const headers = [
+      'Rang',
+      'Nom',
+      'Téléphone',
+      'Pays',
+      'Code Parrain',
+      'Invités',
+      'Invités Actifs (>=2000 FCFA)',
+      'Total Dépôts Filleuls (FCFA)',
+      'Commission Gagnée (FCFA)',
+      'Dernière Invitation',
+    ];
+
+    const lines = [headers.map(csvSafeCell).join(';')];
+    for (const entry of filteredLeaderboard) {
+      const row = [
+        `#${entry.rank}`,
+        entry.displayName,
+        entry.displayPhone,
+        entry.countryName,
+        entry.inviteCode,
+        entry.invitesCount,
+        entry.activeInvitesCount,
+        entry.totalFilleulDeposits,
+        entry.commissionEarned,
+        entry.lastInviteDate ? formatDateTimeFR(entry.lastInviteDate) : '-',
+      ];
+      lines.push(row.map(csvSafeCell).join(';'));
+    }
+
+    const csvContent = `\uFEFF${lines.join('\r\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `classement-parrainage-${leaderboardPeriod}-${dateStamp}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    notifySuccess('Classement exporté en CSV (Excel).');
   };
 
   // Actions Retraits manuels (Validation / Refus atomiques)
@@ -1233,6 +1657,8 @@ export default function Admin({
       ? 'Tableau de bord'
       : activeSection === 'users'
       ? 'Utilisateurs'
+      : activeSection === 'leaderboard'
+      ? 'Classement Parrainage'
       : 'Demandes de retrait';
 
   return (
@@ -1489,6 +1915,33 @@ export default function Admin({
                     </span>
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('leaderboard');
+                    setDrawerOpen(false);
+                  }}
+                  className={`w-full px-3.5 py-3 rounded-xl text-xs font-semibold flex items-center justify-between transition ${
+                    activeSection === 'leaderboard'
+                      ? 'bg-[#5B2E91] text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Trophy className="w-4 h-4 shrink-0" />
+                    <span>Top Inviteurs</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      activeSection === 'leaderboard'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-amber-50 text-amber-700 border border-amber-200'
+                    }`}
+                  >
+                    {leaderboardData.length}
+                  </span>
+                </button>
               </nav>
             </div>
 
@@ -1550,10 +2003,11 @@ export default function Admin({
           </button>
         )}
 
-        {/* Sélecteur rapide mobile en plus du Drawer — Demandes de retrait mis en avant */}
-        <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-3 gap-1.5">
+        {/* Sélecteur rapide mobile en plus du Drawer — Demandes de retrait & Top Inviteurs */}
+        <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {[
-            { key: 'withdrawals', label: `Demandes retrait (${pendingWithdrawals.length})` },
+            { key: 'withdrawals', label: `Retraits (${pendingWithdrawals.length})` },
+            { key: 'leaderboard', label: 'Top Inviteurs' },
             { key: 'dashboard', label: 'Tableau de bord' },
             { key: 'users', label: `Utilisateurs (${users.length})` },
           ].map((tab) => (
@@ -2206,6 +2660,247 @@ export default function Admin({
             )}
           </div>
         )}
+
+        {/* ================================================================ */}
+        {/* VUE 4 : CLASSEMENT PARRAINAGE / TOP INVITEURS                    */}
+        {/* ================================================================ */}
+        {activeSection === 'leaderboard' && (
+          <div className="space-y-4">
+            <section className="bg-white rounded-3xl border border-slate-100 shadow-sm p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Trophy className="w-5 h-5 text-[#F5A623] shrink-0" />
+                    <h1 className="text-xl font-serif font-bold text-slate-900">
+                      Classement Parrainage — Top Inviteurs
+                    </h1>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Parrains triés du plus grand nombre de filleuls au plus petit. Cliquez sur un parrain pour voir ses filleuls.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportLeaderboardCsv}
+                  className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs shrink-0 transition active:scale-[0.99]"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>Exporter</span>
+                </button>
+              </div>
+
+              {/* Résumé KPI */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-2xl bg-[#faf9fd] border border-purple-100 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-slate-500">
+                    Top Parrains
+                  </p>
+                  <p className="text-lg font-extrabold font-mono-num text-[#5B2E91] mt-0.5">
+                    {leaderboardSummary.sponsorsCount}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#faf9fd] border border-purple-100 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-slate-500">
+                    Total Invités
+                  </p>
+                  <p className="text-lg font-extrabold font-mono-num text-slate-900 mt-0.5">
+                    {leaderboardSummary.totalInvites}{' '}
+                    <span className="text-[11px] font-bold text-emerald-700">
+                      ({leaderboardSummary.totalActiveInvites} actifs)
+                    </span>
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#faf9fd] border border-purple-100 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-slate-500">
+                    Dépôts Filleuls
+                  </p>
+                  <p className="text-sm sm:text-base font-extrabold font-mono-num text-[#F5A623] mt-0.5 truncate">
+                    {formatFCFA(leaderboardSummary.totalDeposits)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Filtres de période */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {[
+                  { key: 'today', label: "Aujourd'hui" },
+                  { key: 'week', label: 'Cette semaine' },
+                  { key: 'month', label: 'Ce mois' },
+                  { key: 'all', label: 'Tout le temps' },
+                ].map((pill) => {
+                  const active = leaderboardPeriod === pill.key;
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      onClick={() => setLeaderboardPeriod(pill.key)}
+                      className={`px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition shrink-0 ${
+                        active
+                          ? 'bg-[#5B2E91] text-white shadow-sm'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Barre de recherche par nom ou téléphone */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#5B2E91] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={leaderboardSearch}
+                  onChange={(e) => setLeaderboardSearch(e.target.value)}
+                  placeholder="Rechercher par nom, téléphone ou code parrain..."
+                  className="w-full min-h-[46px] pl-11 pr-4 rounded-2xl bg-[#f4f3f8] border border-slate-200 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#5B2E91]"
+                />
+              </div>
+            </section>
+
+            {/* Liste du classement */}
+            {loading ? (
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-8 text-center text-xs text-slate-500">
+                Chargement du classement parrainage...
+              </div>
+            ) : filteredLeaderboard.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-10 text-center space-y-2.5">
+                <Trophy className="w-9 h-9 text-[#F5A623]/60 mx-auto" />
+                <p className="text-sm font-semibold text-slate-700">
+                  Aucun parrain trouvé pour cette période ou cette recherche.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredLeaderboard.map((entry) => {
+                  const medal = getRankMedal(entry.rank);
+                  const isTop3 = entry.rank <= 3;
+
+                  return (
+                    <article
+                      key={entry.parrainId}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setSelectedSponsorEntry(entry);
+                        setSponsorDetailShowAll(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedSponsorEntry(entry);
+                          setSponsorDetailShowAll(false);
+                        }
+                      }}
+                      className={`bg-white rounded-3xl border shadow-sm p-4 sm:p-5 space-y-3.5 cursor-pointer transition hover:border-[#5B2E91]/45 hover:shadow-md ${
+                        entry.rank === 1
+                          ? 'border-amber-300 ring-1 ring-amber-200/70'
+                          : isTop3
+                          ? 'border-purple-200'
+                          : 'border-slate-100'
+                      }`}
+                    >
+                      {/* En-tête : Rang + Médaille, Nom + Téléphone + Pays avec drapeau, Nombre d'invités */}
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-11 h-11 rounded-2xl flex flex-col items-center justify-center shrink-0 font-extrabold font-mono-num border ${
+                              entry.rank === 1
+                                ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                : entry.rank === 2
+                                ? 'bg-slate-100 border-slate-300 text-slate-700'
+                                : entry.rank === 3
+                                ? 'bg-orange-50 border-orange-200 text-orange-800'
+                                : 'bg-[#f4f3f8] border-slate-200 text-[#5B2E91]'
+                            }`}
+                          >
+                            {medal ? (
+                              <span className="text-lg leading-none">{medal}</span>
+                            ) : (
+                              <span className="text-xs">#{entry.rank}</span>
+                            )}
+                            {medal && (
+                              <span className="text-[9px] leading-none mt-0.5">
+                                #{entry.rank}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-extrabold font-mono-num text-[#5B2E91]">
+                                #{entry.rank} {medal || ''}
+                              </span>
+                              <p className="text-sm font-extrabold text-slate-900 truncate">
+                                {entry.displayName}
+                              </p>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono-num bg-purple-50 text-[#5B2E91] border border-purple-200">
+                                {entry.inviteCode}
+                              </span>
+                            </div>
+                            <p className="text-xs font-mono-num font-semibold text-slate-700 mt-0.5">
+                              {entry.displayPhone} · {entry.flag} {entry.countryName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
+                              <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                              <span>
+                                Dernière invitation :{' '}
+                                {entry.lastInviteDate
+                                  ? formatDateTimeFR(entry.lastInviteDate)
+                                  : '-'}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#5B2E91] text-white text-xs font-extrabold font-mono-num shadow-2xs">
+                            {entry.invitesCount}{' '}
+                            {entry.invitesCount > 1 ? 'invités' : 'invité'}
+                          </span>
+                          <p className="text-[11px] font-bold text-emerald-700 mt-1 font-mono-num">
+                            {entry.activeInvitesCount}{' '}
+                            {entry.activeInvitesCount > 1 ? 'actifs' : 'actif'} (≥ 2 000 F)
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Indicateurs chiffrés */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-2xl bg-[#faf9fd] border border-slate-100 p-3">
+                        <div>
+                          <p className="text-[10px] text-slate-500 font-semibold uppercase">
+                            Total dépôts filleuls
+                          </p>
+                          <p className="text-xs sm:text-sm font-extrabold font-mono-num text-slate-900 mt-0.5">
+                            {formatFCFA(entry.totalFilleulDeposits)}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-[10px] text-slate-500 font-semibold uppercase">
+                            Commission gagnée
+                          </p>
+                          <p className="text-xs sm:text-sm font-extrabold font-mono-num text-emerald-700 mt-0.5">
+                            {formatFCFA(entry.commissionEarned)}
+                          </p>
+                        </div>
+
+                        <div className="col-span-2 sm:col-span-1 flex sm:justify-end items-center">
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-[#5B2E91]">
+                            <Users className="w-3.5 h-3.5" />
+                            <span>Voir les {entry.filleuls.length} filleuls →</span>
+                          </span>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       {/* ================================================================== */}
@@ -2808,6 +3503,187 @@ export default function Admin({
                       </div>
                     );
                   })
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ================================================================== */}
+      {/* POP-UP 6 : FICHE PARRAIN — LISTE DÉTAILLÉE DES FILLEULS            */}
+      {/* ================================================================== */}
+      {selectedSponsorEntry && (() => {
+        const currentEntry =
+          leaderboardData.find((e) => e.parrainId === selectedSponsorEntry.parrainId) ||
+          selectedSponsorEntry;
+        const medal = getRankMedal(currentEntry.rank);
+        const visibleFilleuls =
+          sponsorDetailShowAll && leaderboardPeriod !== 'all'
+            ? currentEntry.allFilleuls || currentEntry.filleuls
+            : currentEntry.filleuls || [];
+
+        return (
+          <div
+            onClick={() => setSelectedSponsorEntry(null)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sponsor-filleuls-modal-title"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden"
+            >
+              {/* En-tête fiche parrain */}
+              <div className="bg-gradient-to-r from-[#5B2E91] to-[#7438B8] text-white p-5 space-y-3 shrink-0">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#F5A623] text-[#1a0933] text-xs font-extrabold font-mono-num">
+                        #{currentEntry.rank} {medal || ''}
+                      </span>
+                      <h3
+                        id="sponsor-filleuls-modal-title"
+                        className="text-lg font-serif font-bold"
+                      >
+                        {currentEntry.displayName}
+                      </h3>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[11px] font-mono-num font-bold text-[#F5A623]">
+                        {currentEntry.inviteCode}
+                      </span>
+                    </div>
+                    <p className="text-xs text-purple-100 mt-1 font-mono-num">
+                      {currentEntry.displayPhone} · {currentEntry.flag}{' '}
+                      {currentEntry.countryName}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSponsorEntry(null)}
+                    className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                      Invités
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num mt-0.5">
+                      {currentEntry.invitesCount}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                      Actifs (≥ 2000)
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-emerald-300 mt-0.5">
+                      {currentEntry.activeInvitesCount}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                      Dépôts filleuls
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num mt-0.5">
+                      {formatFCFA(currentEntry.totalFilleulDeposits)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                      Commissions
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-[#F5A623] mt-0.5">
+                      {formatFCFA(currentEntry.commissionEarned)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Barre de contrôle filleuls */}
+              <div className="px-4 py-3 border-b border-slate-100 bg-[#faf9fd] flex items-center justify-between gap-2 flex-wrap shrink-0">
+                <p className="text-xs font-bold text-slate-700">
+                  Liste des filleuls ({visibleFilleuls.length})
+                </p>
+
+                {leaderboardPeriod !== 'all' &&
+                  (currentEntry.allFilleuls?.length || 0) > currentEntry.filleuls.length && (
+                    <button
+                      type="button"
+                      onClick={() => setSponsorDetailShowAll((prev) => !prev)}
+                      className="px-3 py-1.5 rounded-full bg-white border border-purple-200 text-[#5B2E91] text-[11px] font-bold hover:bg-purple-50 transition"
+                    >
+                      {sponsorDetailShowAll
+                        ? `Voir la période (${currentEntry.filleuls.length})`
+                        : `Voir tout le temps (${currentEntry.allFilleuls.length})`}
+                    </button>
+                  )}
+              </div>
+
+              {/* Liste des filleuls : nom, téléphone, date d'inscription, a-t-il déposé (oui/non), montant déposé */}
+              <div className="p-4 overflow-y-auto flex-1 space-y-2.5 bg-white">
+                {visibleFilleuls.length === 0 ? (
+                  <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center space-y-2">
+                    <Users className="w-8 h-8 text-[#5B2E91]/40 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-600">
+                      Aucun filleul enregistré pour ce parrain sur cette période.
+                    </p>
+                  </div>
+                ) : (
+                  visibleFilleuls.map((filleul) => (
+                    <div
+                      key={filleul.id}
+                      className="rounded-2xl border border-slate-100 bg-[#faf9fd] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-extrabold text-slate-900 truncate">
+                            {filleul.flag} {filleul.displayName}
+                          </p>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              filleul.hasDeposited
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            A déposé : {filleul.hasDeposited ? 'Oui' : 'Non'}
+                          </span>
+                          {filleul.isActive2000 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                              Actif ≥ 2 000 F
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-mono-num font-semibold text-slate-700">
+                          {filleul.displayPhone} · {filleul.countryName}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Inscrit le {formatDateTimeFR(filleul.inviteDate)}
+                        </p>
+                      </div>
+
+                      <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-200/70">
+                        <p className="text-[10px] font-semibold uppercase text-slate-500">
+                          Montant déposé
+                        </p>
+                        <p
+                          className={`text-sm font-extrabold font-mono-num ${
+                            filleul.totalDeposited > 0
+                              ? 'text-[#5B2E91]'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {formatFCFA(filleul.totalDeposited)}
+                        </p>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             </div>

@@ -22,6 +22,8 @@ import { syncProfileToLocalReferrals } from './lib/referrals';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import { processDueVipIncomes } from './lib/vipIncome';
 import {
+  findSponsorHierarchy,
+  recordReferralLinkResilient,
   saveUserReferralFieldsResilient,
 } from './lib/supabaseHelpers';
 import { TRANSACTIONS_UPDATE_EVENT, fetchMergedUserTransactions } from './lib/transactions';
@@ -152,6 +154,7 @@ export default function App() {
             .toUpperCase();
 
           let healedSponsor = existingSponsor;
+          let resolvedSponsorId = fetchedProfile.sponsor_id || null;
           if (!healedSponsor) {
             const { data: userRes } = await supabase.auth.getUser();
             const meta = userRes?.user?.user_metadata as Record<string, unknown> | undefined;
@@ -162,10 +165,36 @@ export default function App() {
               .toUpperCase();
             if (metaSponsor) {
               healedSponsor = metaSponsor;
+              const hierarchy = await findSponsorHierarchy(supabase, metaSponsor).catch(() => null);
+              if (hierarchy?.sponsorId) {
+                resolvedSponsorId = hierarchy.sponsorId;
+              }
               await saveUserReferralFieldsResilient(supabase, userId, {
                 invitationCode: metaSponsor,
+                sponsorId: hierarchy?.sponsorId || null,
+                sponsorL2Id: hierarchy?.sponsorL2Id || null,
+                sponsorL3Id: hierarchy?.sponsorL3Id || null,
               });
             }
+          } else if (!resolvedSponsorId) {
+            const hierarchy = await findSponsorHierarchy(supabase, healedSponsor).catch(() => null);
+            if (hierarchy?.sponsorId) {
+              resolvedSponsorId = hierarchy.sponsorId;
+              await saveUserReferralFieldsResilient(supabase, userId, {
+                sponsorId: hierarchy.sponsorId,
+                sponsorL2Id: hierarchy.sponsorL2Id,
+                sponsorL3Id: hierarchy.sponsorL3Id,
+              });
+            }
+          }
+
+          if (resolvedSponsorId && resolvedSponsorId !== userId) {
+            void recordReferralLinkResilient(supabase, {
+              parrainId: resolvedSponsorId,
+              filleulId: userId,
+              codeUtilise: healedSponsor || null,
+              date: fetchedProfile.created_at || new Date().toISOString(),
+            });
           }
 
           const cleanDigits = String(fetchedProfile.phone || '').replace(/\D/g, '');

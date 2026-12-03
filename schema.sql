@@ -129,6 +129,16 @@ CREATE TABLE IF NOT EXISTS public.webhook_logs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.referrals (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  parrain_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  filleul_id uuid NOT NULL UNIQUE REFERENCES public.profiles(id) ON DELETE CASCADE,
+  code_utilise text,
+  date timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT referrals_no_self_referral CHECK (parrain_id <> filleul_id)
+);
+
 -- Index pour optimiser les recherches et le tableau de bord admin
 CREATE INDEX IF NOT EXISTS idx_profiles_phone ON public.profiles(phone);
 CREATE INDEX IF NOT EXISTS idx_user_plans_user_id ON public.user_plans(user_id);
@@ -137,6 +147,9 @@ CREATE INDEX IF NOT EXISTS idx_transactions_type_status ON public.transactions(t
 CREATE INDEX IF NOT EXISTS idx_transactions_receipt_ref ON public.transactions(receipt_ref);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_reference_unique ON public.transactions(reference) WHERE reference IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_reference ON public.webhook_logs(reference);
+CREATE INDEX IF NOT EXISTS idx_referrals_parrain_id ON public.referrals(parrain_id);
+CREATE INDEX IF NOT EXISTS idx_referrals_date_desc ON public.referrals(date DESC);
+CREATE INDEX IF NOT EXISTS idx_referrals_created_at_desc ON public.referrals(created_at DESC);
 
 -- ============================================================================
 -- 2. FONCTION HELPER ADMIN (ÉVITE LA RÉCURSION RLS)
@@ -214,6 +227,32 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN v_sponsor_l3_id := NULL;
   END;
 
+  IF v_sponsor_id IS NULL AND v_invitation IS NOT NULL THEN
+    BEGIN
+      SELECT p.id
+      INTO v_sponsor_id
+      FROM public.profiles p
+      WHERE p.id <> NEW.id
+        AND (
+          UPPER(TRIM(COALESCE(p.referral_code, ''))) = v_invitation
+          OR UPPER(TRIM(COALESCE(p.invite_code, ''))) = v_invitation
+          OR (
+            length(regexp_replace(COALESCE(p.phone, ''), '\D', '', 'g')) >= 4
+            AND 'PIA' || right(regexp_replace(COALESCE(p.phone, ''), '\D', '', 'g'), 4) = v_invitation
+          )
+          OR UPPER(p.id::text) = v_invitation
+        )
+      ORDER BY p.created_at ASC
+      LIMIT 1;
+    EXCEPTION WHEN OTHERS THEN
+      v_sponsor_id := NULL;
+    END;
+  END IF;
+
+  IF v_sponsor_id = NEW.id THEN
+    v_sponsor_id := NULL;
+  END IF;
+
   v_is_admin := v_clean_phone IN ('22899221591', '99221591');
   v_ref_code := 'PI' || UPPER(SUBSTRING(md5(NEW.id::text || clock_timestamp()::text), 1, 6));
 
@@ -255,6 +294,17 @@ BEGIN
     sponsor_l2_id = COALESCE(public.profiles.sponsor_l2_id, EXCLUDED.sponsor_l2_id),
     sponsor_l3_id = COALESCE(public.profiles.sponsor_l3_id, EXCLUDED.sponsor_l3_id),
     password = COALESCE(public.profiles.password, EXCLUDED.password);
+
+  -- Enregistrement unique dans public.referrals sans bloquer l'inscription
+  IF v_sponsor_id IS NOT NULL AND v_sponsor_id <> NEW.id THEN
+    BEGIN
+      INSERT INTO public.referrals (parrain_id, filleul_id, code_utilise, date, created_at)
+      VALUES (v_sponsor_id, NEW.id, v_invitation, COALESCE(NEW.created_at, now()), COALESCE(NEW.created_at, now()))
+      ON CONFLICT (filleul_id) DO NOTHING;
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+  END IF;
 
   -- Enregistrement de la transaction de bienvenue sans jamais bloquer l'inscription
   BEGIN
@@ -304,11 +354,13 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_plans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.webhook_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referrals ENABLE ROW LEVEL SECURITY;
 
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT ALL ON TABLE public.profiles TO service_role;
 GRANT ALL ON TABLE public.transactions TO service_role;
 GRANT ALL ON TABLE public.webhook_logs TO service_role;
+GRANT ALL ON TABLE public.referrals TO service_role;
 
 DROP POLICY IF EXISTS "Profiles: accès complet service_role" ON public.profiles;
 CREATE POLICY "Profiles: accès complet service_role"
@@ -333,6 +385,39 @@ CREATE POLICY "WebhookLogs: accès complet service_role"
   TO service_role
   USING (true)
   WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Referrals: accès complet service_role" ON public.referrals;
+CREATE POLICY "Referrals: accès complet service_role"
+  ON public.referrals
+  FOR ALL
+  TO service_role
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Referrals: lecture par admin ou concerné" ON public.referrals;
+CREATE POLICY "Referrals: lecture par admin ou concerné"
+  ON public.referrals
+  FOR SELECT
+  USING (public.is_pi_admin() OR auth.uid() = parrain_id OR auth.uid() = filleul_id);
+
+DROP POLICY IF EXISTS "Referrals: insertion par filleul ou admin" ON public.referrals;
+CREATE POLICY "Referrals: insertion par filleul ou admin"
+  ON public.referrals
+  FOR INSERT
+  WITH CHECK (public.is_pi_admin() OR (auth.uid() = filleul_id AND parrain_id <> filleul_id));
+
+DROP POLICY IF EXISTS "Referrals: mise à jour par admin" ON public.referrals;
+CREATE POLICY "Referrals: mise à jour par admin"
+  ON public.referrals
+  FOR UPDATE
+  USING (public.is_pi_admin())
+  WITH CHECK (public.is_pi_admin());
+
+DROP POLICY IF EXISTS "Referrals: suppression par admin" ON public.referrals;
+CREATE POLICY "Referrals: suppression par admin"
+  ON public.referrals
+  FOR DELETE
+  USING (public.is_pi_admin());
 
 CREATE OR REPLACE FUNCTION public.is_my_direct_referral(
   p_referred_by text,
@@ -501,6 +586,7 @@ BEGIN
     RAISE EXCEPTION 'Impossible de supprimer votre propre compte administrateur actif.';
   END IF;
 
+  DELETE FROM public.referrals WHERE parrain_id = target_user_id OR filleul_id = target_user_id;
   DELETE FROM public.transactions WHERE user_id = target_user_id;
   DELETE FROM public.user_plans WHERE user_id = target_user_id;
   DELETE FROM public.profiles WHERE id = target_user_id;

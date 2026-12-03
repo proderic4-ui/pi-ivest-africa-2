@@ -214,6 +214,81 @@ export async function saveUserReferralFieldsResilient(
   }
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Enregistre de façon idempotente un lien parrain -> filleul dans `public.referrals`
+ * (`parrain_id`, `filleul_id`, `code_utilise`, `date`, `created_at`).
+ * Ne bloque jamais l'inscription si la table n'existe pas encore ou si le lien existe déjà.
+ */
+export async function recordReferralLinkResilient(
+  supabase: SupabaseClient,
+  options: {
+    parrainId?: string | null;
+    filleulId?: string | null;
+    codeUtilise?: string | null;
+    date?: string | null;
+  }
+): Promise<void> {
+  const parrainId = (options.parrainId || '').trim();
+  const filleulId = (options.filleulId || '').trim();
+  if (
+    !parrainId ||
+    !filleulId ||
+    parrainId === filleulId ||
+    !UUID_REGEX.test(parrainId) ||
+    !UUID_REGEX.test(filleulId)
+  ) {
+    return;
+  }
+
+  const timestamp = options.date || new Date().toISOString();
+  const cleanCode = (options.codeUtilise || '').trim().toUpperCase() || null;
+
+  const payload: Record<string, unknown> = {
+    parrain_id: parrainId,
+    filleul_id: filleulId,
+    code_utilise: cleanCode,
+    date: timestamp,
+    created_at: timestamp,
+  };
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const { error } = await supabase.from('referrals').insert(payload);
+      if (!error) return;
+
+      const msg = String(error.message || '');
+      const code = String((error as { code?: string }).code || '');
+      // Doublon déjà enregistré (UNIQUE filleul_id) ou table pas encore migrée
+      if (
+        code === '23505' ||
+        code === '42P01' ||
+        code === 'PGRST205' ||
+        msg.toLowerCase().includes('duplicate key') ||
+        msg.toLowerCase().includes('does not exist') ||
+        msg.toLowerCase().includes('schema cache')
+      ) {
+        const missingCol = extractMissingColumn(msg);
+        if (missingCol && missingCol in payload && missingCol !== 'parrain_id' && missingCol !== 'filleul_id') {
+          delete payload[missingCol];
+          continue;
+        }
+        return;
+      }
+
+      const missingCol = extractMissingColumn(msg);
+      if (missingCol && missingCol in payload && missingCol !== 'parrain_id' && missingCol !== 'filleul_id') {
+        delete payload[missingCol];
+        continue;
+      }
+      return;
+    } catch {
+      return;
+    }
+  }
+}
+
 /**
  * Met à jour le solde (`wallet_balance` ou `balance`) avec valeur numérique stricte.
  */
