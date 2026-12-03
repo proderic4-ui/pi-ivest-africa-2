@@ -111,6 +111,7 @@ DECLARE
   v_credit numeric;
   v_new_balance numeric;
   v_target_status text;
+  v_has_wallet_col boolean;
   v_has_balance_col boolean;
   v_has_solde_col boolean;
 BEGIN
@@ -161,10 +162,16 @@ BEGIN
   WHERE id = v_tx.id;
 
   IF v_credit > 0 AND v_tx.user_id IS NOT NULL THEN
-    UPDATE public.profiles
-    SET wallet_balance = COALESCE(wallet_balance, 0) + v_credit
-    WHERE id = v_tx.user_id
-    RETURNING wallet_balance INTO v_new_balance;
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'wallet_balance'
+    ) INTO v_has_wallet_col;
+
+    IF v_has_wallet_col THEN
+      EXECUTE 'UPDATE public.profiles SET wallet_balance = COALESCE(wallet_balance, 0) + $1 WHERE id = $2 RETURNING wallet_balance'
+      INTO v_new_balance
+      USING v_credit, v_tx.user_id;
+    END IF;
 
     SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
@@ -172,7 +179,8 @@ BEGIN
     ) INTO v_has_balance_col;
 
     IF v_has_balance_col THEN
-      EXECUTE 'UPDATE public.profiles SET balance = COALESCE(balance, 0) + $1 WHERE id = $2'
+      EXECUTE 'UPDATE public.profiles SET balance = COALESCE(balance, 0) + $1 WHERE id = $2 RETURNING balance'
+      INTO v_new_balance
       USING v_credit, v_tx.user_id;
     END IF;
 
@@ -182,7 +190,8 @@ BEGIN
     ) INTO v_has_solde_col;
 
     IF v_has_solde_col THEN
-      EXECUTE 'UPDATE public.profiles SET solde = COALESCE(solde, 0) + $1 WHERE id = $2'
+      EXECUTE 'UPDATE public.profiles SET solde = COALESCE(solde, 0) + $1 WHERE id = $2 RETURNING solde'
+      INTO v_new_balance
       USING v_credit, v_tx.user_id;
     END IF;
   END IF;

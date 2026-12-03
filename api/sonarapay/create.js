@@ -319,21 +319,24 @@ export default async function handler(req, res) {
         : {};
 
     const externalPaymentId = String(
-      data.id || data.paymentId || data.payment_id || data.transactionId || data.transaction_id || ''
+      data.id ||
+        data.paymentId ||
+        data.payment_id ||
+        data.transactionId ||
+        data.transaction_id ||
+        data.payment?.id ||
+        ''
     ).trim();
-    const externalReference = String(data.reference || '').trim();
+    const externalReference = String(data.reference || data.payment?.reference || '').trim();
 
     if (externalPaymentId || (externalReference && externalReference !== idempotencyKey)) {
       const updateFields = {
         description: `Recharge SonaraPay (${operatorId}) - Réf ${idempotencyKey}${
           externalPaymentId ? ` · ID ${externalPaymentId}` : ''
-        }`,
+        }${externalReference && externalReference !== idempotencyKey ? ` · ExtRef ${externalReference}` : ''}`,
       };
       if (externalPaymentId) {
         updateFields.sonarapay_payment_id = externalPaymentId;
-      }
-      if (externalReference && externalReference !== idempotencyKey) {
-        updateFields.sonarapay_reference = externalReference;
       }
 
       const { error: updErr } = await dbClient
@@ -342,7 +345,6 @@ export default async function handler(req, res) {
         .eq('id', createdTx.id);
 
       if (updErr && /Could not find the '(sonarapay_payment_id|sonarapay_reference)'/i.test(updErr.message)) {
-        // Ne jamais écraser receipt_ref (qui garde idempotencyKey); sauvegarder l'ID dans description
         await dbClient
           .from('transactions')
           .update({

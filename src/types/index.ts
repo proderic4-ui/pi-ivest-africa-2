@@ -38,6 +38,7 @@ export interface Profile {
   country: string;
   wallet_balance: number;
   balance?: number;
+  solde?: number;
   total_commissions?: number | null;
   has_purchased: boolean;
   has_active_vip?: boolean;

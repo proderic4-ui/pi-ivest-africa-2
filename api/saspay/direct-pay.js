@@ -251,7 +251,7 @@ export default async function handler(req, res) {
 
     const dbClient = auth.serviceClient || auth.userClient;
     if (dbClient) {
-      const { error: txErr } = await dbClient.from('transactions').insert({
+      const insertPayload = {
         user_id: userId,
         plan_id: planId,
         type: 'recharge',
@@ -260,16 +260,34 @@ export default async function handler(req, res) {
         net_amount: parsedAmount.numeric,
         currency,
         saspay_payment_id: paymentId,
-        status: 'pending',
+        status: 'en_attente',
         phone_number: intlPhone,
         country,
         payment_method: network,
         receipt_ref: paymentId,
-        description: `Recharge directe SasPay (${network})`,
-      });
+        description: `Recharge directe SasPay (${network}) - ID ${paymentId}`,
+      };
+      const strippedCols = new Set();
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const { error: txErr } = await dbClient.from('transactions').insert(insertPayload);
+        if (!txErr || txErr.code === '23505') break;
 
-      if (txErr && txErr.code !== '23505') {
+        const msg = String(txErr.message || '');
+        const colMatch = msg.match(/Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i);
+        if (colMatch?.[1] && colMatch[1] in insertPayload && !strippedCols.has(colMatch[1])) {
+          delete insertPayload[colMatch[1]];
+          strippedCols.add(colMatch[1]);
+          continue;
+        }
+        if (
+          (txErr.code === '23514' || /transactions_status_check/i.test(msg)) &&
+          insertPayload.status === 'en_attente'
+        ) {
+          insertPayload.status = 'pending';
+          continue;
+        }
         console.error('[SASPAY-ERROR] Erreur insertion transaction Supabase:', txErr);
+        break;
       }
     }
 

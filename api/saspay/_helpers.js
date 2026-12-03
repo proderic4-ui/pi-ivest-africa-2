@@ -616,14 +616,18 @@ export async function creditUserWallet(dbClient, userId, amount) {
     throw readErr || new Error('Profil utilisateur introuvable lors du crédit.');
   }
 
-  const currentBalance = Number(profile.wallet_balance ?? profile.balance ?? profile.solde ?? 0);
-  const nextBalance = currentBalance + numericAmount;
-  const updatePayload = { wallet_balance: nextBalance };
+  const updatePayload = {};
+  if (Object.prototype.hasOwnProperty.call(profile, 'wallet_balance')) {
+    updatePayload.wallet_balance = Number(profile.wallet_balance || 0) + numericAmount;
+  }
   if (Object.prototype.hasOwnProperty.call(profile, 'balance')) {
     updatePayload.balance = Number(profile.balance || 0) + numericAmount;
   }
   if (Object.prototype.hasOwnProperty.call(profile, 'solde')) {
     updatePayload.solde = Number(profile.solde || 0) + numericAmount;
+  }
+  if (Object.keys(updatePayload).length === 0) {
+    updatePayload.wallet_balance = numericAmount;
   }
 
   const { error: updErr } = await dbClient

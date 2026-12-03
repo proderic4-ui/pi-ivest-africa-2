@@ -179,7 +179,7 @@ export default function App() {
           }
 
           const syncedBalance = Number(
-            fetchedProfile.wallet_balance ?? fetchedProfile.balance ?? 0
+            fetchedProfile.wallet_balance ?? fetchedProfile.balance ?? fetchedProfile.solde ?? 0
           );
 
           const normalizedProfile: Profile = {

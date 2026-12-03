@@ -415,24 +415,57 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
 
       try {
         if (activeProvider === 'sonarapay') {
-          const { data: txRow, error: txErr } = await supabase
-            .from('transactions')
-            .select('id, status, amount')
-            .eq('id', paymentId)
-            .maybeSingle();
+          let nextStatus = 'en_attente';
+          let resolvedAmount = Number(amount || 0);
+          let resolvedViaApi = false;
 
-          if (txErr) {
-            if (isManual) {
-              onNotify('error', txErr.message || 'Impossible de vérifier le statut du paiement.');
+          try {
+            const accessToken = await getAccessToken();
+            const res = await fetch('/api/sonarapay/verify', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+              },
+              body: JSON.stringify({ transaction_id: paymentId }),
+            });
+            if (res.ok) {
+              const verifyData = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+              if (verifyData) {
+                resolvedViaApi = true;
+                nextStatus = String(verifyData.status || 'en_attente').toLowerCase();
+                if (verifyData.amount) {
+                  resolvedAmount = Number(verifyData.amount);
+                }
+              }
             }
-            return;
+          } catch {
+            // Repli lecture directe Supabase ci-dessous
           }
 
-          const nextStatus = String(txRow?.status || 'en_attente').toLowerCase();
+          if (!resolvedViaApi) {
+            const { data: txRow, error: txErr } = await supabase
+              .from('transactions')
+              .select('id, status, amount')
+              .eq('id', paymentId)
+              .maybeSingle();
+
+            if (txErr) {
+              if (isManual) {
+                onNotify('error', txErr.message || 'Impossible de vérifier le statut du paiement.');
+              }
+              return;
+            }
+            nextStatus = String(txRow?.status || 'en_attente').toLowerCase();
+            if (txRow?.amount) {
+              resolvedAmount = Number(txRow.amount);
+            }
+          }
+
           if (['validé', 'valide', 'completed', 'paid', 'approved'].includes(nextStatus)) {
             clearPolling();
-            const finalAmt = Number(txRow?.amount || amount || 0);
-            setPaidAmount(finalAmt);
+            setPaidAmount(resolvedAmount);
             setStep('success');
             if (onRefreshData) {
               await onRefreshData();

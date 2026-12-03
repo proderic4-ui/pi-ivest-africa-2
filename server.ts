@@ -11,6 +11,7 @@ import webhookHandler from './api/saspay/webhook.js';
 import referralCommissionsHandler from './api/referrals/commissions.js';
 import withdrawalRequestHandler from './api/withdrawals/request.js';
 import sonaraPayCreateHandler from './api/sonarapay/create.js';
+import sonaraPayVerifyHandler from './api/sonarapay/verify.js';
 import sonaraPayWebhookHandler from './api/sonarapay/webhook.js';
 import unifiedWebhookHandler from './api/webhook.js';
 
@@ -101,6 +102,10 @@ export function createApp() {
       Promise.resolve(sonaraPayCreateHandler(req, res)).catch(next);
     }
   );
+
+  app.all('/api/sonarapay/verify', (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(sonaraPayVerifyHandler(req, res)).catch(next);
+  });
 
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Route API introuvable.' });
