@@ -441,7 +441,8 @@ export default function Admin({
       .filter(
         (tx) =>
           (tx.type === 'deposit' || tx.type === 'recharge') &&
-          (tx.status === 'completed' ||
+          (tx.status === 'success' ||
+            tx.status === 'completed' ||
             tx.status === 'approved' ||
             tx.status === 'paid' ||
             tx.status === 'validé')

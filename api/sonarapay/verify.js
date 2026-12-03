@@ -4,6 +4,7 @@ import {
   readJsonBody,
 } from '../saspay/_helpers.js';
 import {
+  findTransactionByReference,
   validateAndCreditTransaction,
   writeWebhookLog,
 } from '../_webhookCore.js';
@@ -49,6 +50,17 @@ function extractExternalPaymentId(tx) {
   const desc = String(tx?.description || '');
   const match = desc.match(/·\s*ID\s+([a-zA-Z0-9_-]+)/);
   return match?.[1] ? match[1].trim() : '';
+}
+
+async function readUserBalance(dbClient, userId) {
+  if (!dbClient || !userId) return null;
+  const { data } = await dbClient
+    .from('profiles')
+    .select('wallet_balance, balance, solde')
+    .eq('id', userId)
+    .maybeSingle();
+  if (!data) return null;
+  return Number(data.wallet_balance ?? data.balance ?? data.solde ?? 0);
 }
 
 export default async function handler(req, res) {
@@ -98,12 +110,7 @@ export default async function handler(req, res) {
     }
 
     if (!tx && reference) {
-      const { data } = await dbClient
-        .from('transactions')
-        .select('*')
-        .eq('receipt_ref', reference)
-        .maybeSingle();
-      if (data) tx = data;
+      tx = await findTransactionByReference(dbClient, [reference]);
     }
 
     if (!tx) {
@@ -116,13 +123,18 @@ export default async function handler(req, res) {
       return;
     }
 
-    const curStatus = String(tx.status || 'en_attente').toLowerCase();
-    if (['validé', 'valide', 'completed', 'paid', 'approved'].includes(curStatus)) {
+    const txRef = tx.reference || tx.sonarapay_reference || tx.receipt_ref || tx.id;
+    const curStatus = String(tx.status || 'pending').toLowerCase();
+    if (['success', 'validé', 'valide', 'completed', 'paid', 'approved'].includes(curStatus)) {
+      const newBalance = await readUserBalance(dbClient, tx.user_id);
       res.status(200).json({
-        status: 'validé',
+        status: 'success',
         paid: true,
+        reference: txRef,
         transaction_id: tx.id,
         amount: tx.amount,
+        credited_amount: Number(tx.amount || 0),
+        new_balance: newBalance,
       });
       return;
     }
@@ -131,6 +143,7 @@ export default async function handler(req, res) {
       res.status(200).json({
         status: 'failed',
         paid: false,
+        reference: txRef,
         transaction_id: tx.id,
         amount: tx.amount,
       });
@@ -140,7 +153,7 @@ export default async function handler(req, res) {
     // Si encore en_attente / pending, vérifier activement auprès de SonaraPay si possible
     const apiKey = sanitizeSonaraPayKey(process.env.SONARAPAY_SDK_KEY);
     const externalPaymentId = extractExternalPaymentId(tx);
-    const lookupIds = [externalPaymentId, tx.sonarapay_reference, tx.receipt_ref]
+    const lookupIds = [externalPaymentId, tx.reference, tx.sonarapay_reference, tx.receipt_ref]
       .map((v) => String(v || '').trim())
       .filter((v, idx, arr) => v && arr.indexOf(v) === idx);
 
@@ -191,7 +204,7 @@ export default async function handler(req, res) {
 
             await writeWebhookLog(auth.serviceClient, {
               provider: 'sonarapay_verify',
-              reference: tx.receipt_ref || lookupId,
+              reference: txRef || lookupId,
               amount: creditResult.creditedAmount || tx.amount,
               receivedStatus: remoteStatus,
               transactionId: tx.id,
@@ -200,12 +213,17 @@ export default async function handler(req, res) {
               rawPayload: parsed,
             });
 
+            const newBalance =
+              creditResult.newBalance ?? (await readUserBalance(auth.serviceClient, tx.user_id));
+
             res.status(200).json({
-              status: 'validé',
+              status: 'success',
               paid: true,
+              reference: txRef,
               transaction_id: tx.id,
               amount: tx.amount,
-              credited_amount: creditResult.creditedAmount,
+              credited_amount: creditResult.creditedAmount || Number(tx.amount || 0),
+              new_balance: newBalance,
             });
             return;
           }
@@ -220,6 +238,7 @@ export default async function handler(req, res) {
             res.status(200).json({
               status: 'failed',
               paid: false,
+              reference: txRef,
               transaction_id: tx.id,
               amount: tx.amount,
             });
@@ -228,7 +247,7 @@ export default async function handler(req, res) {
 
           break;
         } catch {
-          // Ignorer les timeouts/erreurs réseau transitoires et renvoyer en_attente
+          // Ignorer les timeouts/erreurs réseau transitoires et renvoyer pending
         } finally {
           clearTimeout(timer);
         }
@@ -236,8 +255,9 @@ export default async function handler(req, res) {
     }
 
     res.status(200).json({
-      status: tx.status || 'en_attente',
+      status: tx.status || 'pending',
       paid: false,
+      reference: txRef,
       transaction_id: tx.id,
       amount: tx.amount,
     });

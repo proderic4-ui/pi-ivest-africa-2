@@ -79,7 +79,14 @@ const FAILED_EVENTS = new Set([
   'payin.failed',
 ]);
 
-const ALREADY_FINAL_STATUSES = new Set(['validé', 'valide', 'completed', 'paid', 'approved']);
+const ALREADY_FINAL_STATUSES = new Set([
+  'success',
+  'validé',
+  'valide',
+  'completed',
+  'paid',
+  'approved',
+]);
 
 function collectReferenceCandidates(payload, headers = {}) {
   const candidates = [];
@@ -169,8 +176,16 @@ function collectReferenceCandidates(payload, headers = {}) {
   return candidates;
 }
 
-async function findTransactionByReference(dbClient, candidates) {
+export async function findTransactionByReference(dbClient, candidates) {
   for (const ref of candidates) {
+    // 0. Par colonne reference exacte
+    const byExactRef = await dbClient
+      .from('transactions')
+      .select('*')
+      .eq('reference', ref)
+      .maybeSingle();
+    if (!byExactRef.error && byExactRef.data) return byExactRef.data;
+
     // 1. Par sonarapay_reference
     const bySonaraRef = await dbClient
       .from('transactions')
@@ -271,24 +286,39 @@ export async function validateAndCreditTransaction({
 }) {
   const creditAmount = Number(existingTx.amount || fallbackAmount || 0);
 
-  // 1. Appel atomique PostgreSQL : UPDATE profiles SET wallet_balance = wallet_balance + montant
-  const { data: rpcData, error: rpcErr } = await dbClient.rpc('credit_deposit_atomic', {
-    p_transaction_id: existingTx.id,
-    p_new_status: 'validé',
-    p_external_payment_id: externalPaymentId || null,
-    p_fallback_amount: creditAmount,
-  });
+  // 1. Appel atomique PostgreSQL : verrou FOR UPDATE + status = 'success' + solde = solde + montant
+  for (const rpcStatus of ['success', 'validé']) {
+    const { data: rpcData, error: rpcErr } = await dbClient.rpc('credit_deposit_atomic', {
+      p_transaction_id: existingTx.id,
+      p_new_status: rpcStatus,
+      p_external_payment_id: externalPaymentId || null,
+      p_fallback_amount: creditAmount,
+    });
 
-  if (!rpcErr && rpcData && typeof rpcData === 'object' && rpcData.ok === true) {
-    return {
-      alreadyProcessed: Boolean(rpcData.already_processed),
-      creditedAmount: Number(rpcData.credited_amount || 0),
-    };
+    if (!rpcErr && rpcData && typeof rpcData === 'object' && rpcData.ok === true) {
+      return {
+        alreadyProcessed: Boolean(rpcData.already_processed),
+        creditedAmount: Number(rpcData.credited_amount || 0),
+        newBalance:
+          rpcData.new_balance !== undefined && rpcData.new_balance !== null
+            ? Number(rpcData.new_balance)
+            : null,
+      };
+    }
+
+    if (
+      rpcErr &&
+      rpcStatus === 'success' &&
+      (rpcErr.code === '23514' || /transactions_status_check/i.test(rpcErr.message || ''))
+    ) {
+      continue;
+    }
+    break;
   }
 
-  // 2. Repli atomique si la fonction RPC SQL n'a pas encore été exécutée dans Supabase
+  // 2. Repli atomique conditionnel si la fonction RPC SQL n'a pas encore été exécutée dans Supabase
   let updatedRow = null;
-  for (const targetStatus of ['validé', 'completed']) {
+  for (const targetStatus of ['success', 'validé', 'completed']) {
     const updatePayload = {
       status: targetStatus,
       net_amount: creditAmount > 0 ? creditAmount : existingTx.net_amount,
@@ -331,7 +361,7 @@ export async function validateAndCreditTransaction({
     }
 
     if (
-      targetStatus === 'validé' &&
+      targetStatus !== 'completed' &&
       (updRes.error.code === '23514' || /transactions_status_check/i.test(updRes.error.message || ''))
     ) {
       continue;
@@ -341,15 +371,16 @@ export async function validateAndCreditTransaction({
   }
 
   if (!updatedRow) {
-    return { alreadyProcessed: true, creditedAmount: 0 };
+    return { alreadyProcessed: true, creditedAmount: 0, newBalance: null };
   }
 
   const finalCredit = Number(updatedRow.amount || creditAmount || 0);
+  let newBalance = null;
   if (finalCredit > 0 && updatedRow.user_id) {
-    await creditUserWallet(dbClient, updatedRow.user_id, finalCredit);
+    newBalance = await creditUserWallet(dbClient, updatedRow.user_id, finalCredit);
   }
 
-  return { alreadyProcessed: false, creditedAmount: finalCredit };
+  return { alreadyProcessed: false, creditedAmount: finalCredit, newBalance };
 }
 
 export async function handleUnifiedWebhook(req, res, forcedProvider = null) {

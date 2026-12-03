@@ -79,7 +79,7 @@ async function insertSonaraPayTransaction(dbClient, initialPayload) {
   const payload = { ...initialPayload };
   const strippedCols = new Set();
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     const { data, error } = await dbClient
       .from('transactions')
       .insert(payload)
@@ -98,12 +98,15 @@ async function insertSonaraPayTransaction(dbClient, initialPayload) {
       continue;
     }
 
-    if (
-      (error.code === '23514' || /transactions_status_check/i.test(msg)) &&
-      payload.status === 'en_attente'
-    ) {
-      payload.status = 'pending';
-      continue;
+    if (error.code === '23514' || /transactions_status_check/i.test(msg)) {
+      if (payload.status === 'pending') {
+        payload.status = 'en_attente';
+        continue;
+      }
+      if (payload.status === 'en_attente') {
+        payload.status = 'pending';
+        continue;
+      }
     }
 
     return { data: null, error };
@@ -232,7 +235,7 @@ export default async function handler(req, res) {
         ? rawClientRef
         : `commande-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
 
-    // Règle 4 : Créer la transaction dans Supabase avec statut "en_attente" AVANT d'appeler SonaraPay
+    // Règle 4 : Créer la transaction dans Supabase avec statut "pending" + référence exacte AVANT d'appeler SonaraPay
     const { data: createdTx, error: txInsertErr } = await insertSonaraPayTransaction(dbClient, {
       user_id: userId,
       type: 'recharge',
@@ -240,10 +243,11 @@ export default async function handler(req, res) {
       amount: amountInt,
       net_amount: amountInt,
       currency: 'XOF',
-      status: 'en_attente',
+      status: 'pending',
       phone_number: customerPhone,
       country: COUNTRY_NAMES[countryCode],
       payment_method: `SonaraPay (${operatorId})`,
+      reference: idempotencyKey,
       receipt_ref: idempotencyKey,
       sonarapay_reference: idempotencyKey,
       description: `Recharge SonaraPay (${operatorId}) - Réf ${idempotencyKey}`,

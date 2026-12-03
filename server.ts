@@ -14,6 +14,7 @@ import sonaraPayCreateHandler from './api/sonarapay/create.js';
 import sonaraPayVerifyHandler from './api/sonarapay/verify.js';
 import sonaraPayWebhookHandler from './api/sonarapay/webhook.js';
 import unifiedWebhookHandler from './api/webhook.js';
+import checkDepositHandler from './api/check-deposit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -105,6 +106,10 @@ export function createApp() {
 
   app.all('/api/sonarapay/verify', (req: Request, res: Response, next: NextFunction) => {
     Promise.resolve(sonaraPayVerifyHandler(req, res)).catch(next);
+  });
+
+  app.all('/api/check-deposit', (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(checkDepositHandler(req, res)).catch(next);
   });
 
   app.use('/api', (_req: Request, res: Response) => {

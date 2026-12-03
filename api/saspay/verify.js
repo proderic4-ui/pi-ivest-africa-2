@@ -75,17 +75,32 @@ export default async function handler(req, res) {
     const ownStatusLower = String(ownTx?.status || '').toLowerCase();
     if (
       ownTx &&
-      (ownStatusLower === 'completed' ||
+      (ownStatusLower === 'success' ||
+        ownStatusLower === 'completed' ||
         ownStatusLower === 'paid' ||
         ownStatusLower === 'validé' ||
         ownStatusLower === 'valide')
     ) {
+      let currentBalance = null;
+      if (dbClient && ownTx.user_id) {
+        const { data: prof } = await dbClient
+          .from('profiles')
+          .select('wallet_balance, balance, solde')
+          .eq('id', ownTx.user_id)
+          .maybeSingle();
+        if (prof) {
+          currentBalance = Number(prof.wallet_balance ?? prof.balance ?? prof.solde ?? 0);
+        }
+      }
       res.status(200).json({
         status: 'paid',
+        paid: true,
         saspay_status: 'SUCCESS',
         payment_id: ownTx.saspay_payment_id || paymentId || null,
         session_id: ownTx.saspay_session_id || sessionId || null,
         amount: ownTx.amount || null,
+        credited_amount: Number(ownTx.amount || 0),
+        new_balance: currentBalance,
         currency: ownTx.currency || 'XOF',
       });
       return;
@@ -171,6 +186,7 @@ export default async function handler(req, res) {
       normalizedStatus = 'failed';
     }
 
+    let completion = null;
     if (normalizedStatus === 'paid') {
       const verifiedAmount = Number(
         ownTx?.amount ||
@@ -181,7 +197,7 @@ export default async function handler(req, res) {
           0
       );
 
-      await completeSasPayTransactionOnce({
+      completion = await completeSasPayTransactionOnce({
         dbClient: auth.serviceClient || auth.userClient,
         sessionId: sessionId || ownTx?.saspay_session_id || null,
         paymentId: resolvedPaymentId,
@@ -190,16 +206,22 @@ export default async function handler(req, res) {
         currency: paymentVerifiedData?.currency || ownTx?.currency || 'XOF',
         planId: ownTx?.plan_id || null,
       });
-    } else if (normalizedStatus === 'failed' && ownTx && ownTx.status === 'pending' && dbClient) {
+    } else if (
+      normalizedStatus === 'failed' &&
+      ownTx &&
+      ['pending', 'en_attente'].includes(String(ownTx.status || '').toLowerCase()) &&
+      dbClient
+    ) {
       await dbClient
         .from('transactions')
         .update({ status: 'failed' })
         .eq('id', ownTx.id)
-        .eq('status', 'pending');
+        .in('status', ['pending', 'en_attente']);
     }
 
     res.status(200).json({
       status: normalizedStatus,
+      paid: normalizedStatus === 'paid',
       saspay_status: verifiedPaymentStatus || sessionStatus,
       session_id: sessionId || ownTx?.saspay_session_id || null,
       payment_id: resolvedPaymentId || null,
@@ -209,6 +231,8 @@ export default async function handler(req, res) {
         paymentVerifiedData?.charged ||
         paymentVerifiedData?.net_amount ||
         null,
+      credited_amount: completion?.creditedAmount || null,
+      new_balance: completion?.newBalance ?? null,
       currency: ownTx?.currency || paymentVerifiedData?.currency || 'XOF',
     });
   } catch (err) {

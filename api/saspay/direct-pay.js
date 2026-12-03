@@ -284,8 +284,9 @@ export default async function handler(req, res) {
         amount: parsedAmount.numeric,
         net_amount: parsedAmount.numeric,
         currency,
+        reference: paymentId,
         saspay_payment_id: paymentId,
-        status: 'en_attente',
+        status: 'pending',
         phone_number: intlPhone,
         country,
         payment_method: network,
@@ -293,7 +294,7 @@ export default async function handler(req, res) {
         description: `Recharge directe SasPay (${network}) - ID ${paymentId}`,
       };
       const strippedCols = new Set();
-      for (let attempt = 0; attempt < 6; attempt++) {
+      for (let attempt = 0; attempt < 8; attempt++) {
         const { error: txErr } = await dbClient.from('transactions').insert(insertPayload);
         if (!txErr || txErr.code === '23505') break;
 
@@ -304,12 +305,15 @@ export default async function handler(req, res) {
           strippedCols.add(colMatch[1]);
           continue;
         }
-        if (
-          (txErr.code === '23514' || /transactions_status_check/i.test(msg)) &&
-          insertPayload.status === 'en_attente'
-        ) {
-          insertPayload.status = 'pending';
-          continue;
+        if (txErr.code === '23514' || /transactions_status_check/i.test(msg)) {
+          if (insertPayload.status === 'pending') {
+            insertPayload.status = 'en_attente';
+            continue;
+          }
+          if (insertPayload.status === 'en_attente') {
+            insertPayload.status = 'pending';
+            continue;
+          }
         }
         console.error('[SASPAY-ERROR] Erreur insertion transaction Supabase:', txErr);
         break;
@@ -323,6 +327,7 @@ export default async function handler(req, res) {
 
     res.status(200).json({
       payment_id: paymentId,
+      reference: paymentId,
       status: paymentStatus,
       network,
       country,

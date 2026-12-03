@@ -81,6 +81,7 @@ export default function App() {
   const pendingRealtimeRefreshRef = useRef(false);
   const withdrawalStatusMapRef = useRef<Map<string, string>>(new Map());
   const withdrawalStatusOwnerRef = useRef<string | null>(null);
+  const notifiedDepositsRef = useRef<Set<string>>(new Set());
 
   const navigateRoute = useCallback((path: '/' | '/admin' | '/register') => {
     if (window.location.pathname !== path || (path === '/' && window.location.search)) {
@@ -258,15 +259,22 @@ export default function App() {
       }
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
-      setSession(nextSession);
-      if (nextSession?.user) {
-        loadUserData(nextSession.user.id);
-      } else {
+      if (event === 'SIGNED_OUT') {
+        setSession(null);
         setProfile(null);
         setUserPlans([]);
         setTransactions([]);
+        notifiedDepositsRef.current.clear();
+        return;
+      }
+      if (nextSession?.user) {
+        setSession(nextSession);
+        setAuthReady(true);
+        loadUserData(nextSession.user.id);
+      } else if (event !== 'INITIAL_SESSION') {
+        setSession(null);
       }
     });
 
@@ -275,6 +283,29 @@ export default function App() {
       listener.subscription.unsubscribe();
     };
   }, [loadUserData]);
+
+  const handleDepositConfirmed = useCallback(
+    (creditedAmount: number, newBalance?: number | null, transactionId?: string | null) => {
+      if (transactionId) {
+        notifiedDepositsRef.current.add(transactionId);
+      }
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const currentBal = Number(prev.wallet_balance ?? prev.balance ?? prev.solde ?? 0);
+        const resolvedNext =
+          typeof newBalance === 'number' && Number.isFinite(newBalance)
+            ? newBalance
+            : currentBal + Math.max(0, Number(creditedAmount || 0));
+        return {
+          ...prev,
+          wallet_balance: resolvedNext,
+          balance: resolvedNext,
+          solde: resolvedNext,
+        };
+      });
+    },
+    []
+  );
 
   const handleRefreshData = useCallback(async () => {
     if (session?.user) {
@@ -306,7 +337,26 @@ export default function App() {
           table: 'transactions',
           filter: `user_id=eq.${userId}`,
         },
-        () => {
+        (payload) => {
+          const nextRow = payload.new as Partial<Transaction> | undefined;
+          const oldRow = payload.old as Partial<Transaction> | undefined;
+          const txType = String(nextRow?.type || '').toLowerCase();
+          const nextStatus = String(nextRow?.status || '').toLowerCase();
+          const oldStatus = String(oldRow?.status || '').toLowerCase();
+
+          if (
+            nextRow?.id &&
+            (txType === 'recharge' || txType === 'deposit') &&
+            ['success', 'validé', 'valide', 'completed', 'paid', 'approved'].includes(nextStatus) &&
+            (!oldStatus || ['pending', 'en_attente'].includes(oldStatus)) &&
+            !notifiedDepositsRef.current.has(nextRow.id)
+          ) {
+            notifiedDepositsRef.current.add(nextRow.id);
+            const amt = Number(nextRow.amount || 0);
+            if (amt > 0) {
+              pushToast('success', `Dépôt reçu : + ${formatFCFA(amt)}`);
+            }
+          }
           loadUserData(userId);
         }
       )
@@ -318,7 +368,26 @@ export default function App() {
           table: 'profiles',
           filter: `id=eq.${userId}`,
         },
-        () => {
+        (payload) => {
+          const nextProfileRow = payload.new as Partial<Profile> | undefined;
+          if (nextProfileRow) {
+            const rawBal =
+              nextProfileRow.wallet_balance ?? nextProfileRow.balance ?? nextProfileRow.solde;
+            if (rawBal !== undefined && rawBal !== null && Number.isFinite(Number(rawBal))) {
+              const liveBalance = Number(rawBal);
+              setProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...nextProfileRow,
+                      wallet_balance: liveBalance,
+                      balance: liveBalance,
+                      solde: liveBalance,
+                    }
+                  : prev
+              );
+            }
+          }
           loadUserData(userId);
         }
       )
@@ -335,7 +404,7 @@ export default function App() {
       window.removeEventListener(TRANSACTIONS_UPDATE_EVENT, onLocalTxUpdate);
       supabase.removeChannel(channel);
     };
-  }, [session?.user?.id, loadUserData]);
+  }, [session?.user?.id, loadUserData, pushToast]);
 
   // Notification temps réel côté utilisateur lorsque l'admin valide ("Reçu") ou refuse un retrait
   useEffect(() => {
@@ -632,6 +701,7 @@ export default function App() {
         onClose={() => setShowRechargeModal(false)}
         onNotify={pushToast}
         onRefreshData={handleRefreshData}
+        onDepositConfirmed={handleDepositConfirmed}
       />
 
       <WithdrawModal

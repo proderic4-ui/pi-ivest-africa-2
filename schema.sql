@@ -80,10 +80,11 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   amount numeric NOT NULL CHECK (amount >= 0),
   net_amount numeric,
   status text NOT NULL DEFAULT 'completed' CHECK (
-    status IN ('pending', 'paid', 'failed', 'completed', 'approved', 'rejected', 'en_attente', 'validé')
+    status IN ('pending', 'paid', 'success', 'failed', 'completed', 'approved', 'rejected', 'en_attente', 'validé', 'valide')
   ),
   receipt_status text,
   receipt_ref text,
+  reference text,
   phone_number text,
   country text,
   payment_method text,
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS public.transactions (
 
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS receipt_status text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS receipt_ref text;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS reference text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS title text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS plan_id text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'XOF';
@@ -133,6 +135,7 @@ CREATE INDEX IF NOT EXISTS idx_user_plans_user_id ON public.user_plans(user_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON public.transactions(user_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_type_status ON public.transactions(type, status);
 CREATE INDEX IF NOT EXISTS idx_transactions_receipt_ref ON public.transactions(receipt_ref);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_reference_unique ON public.transactions(reference) WHERE reference IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_reference ON public.webhook_logs(reference);
 
 -- ============================================================================
@@ -650,7 +653,7 @@ CREATE POLICY "WebhookLogs: lecture par admin"
 
 CREATE OR REPLACE FUNCTION public.credit_deposit_atomic(
   p_transaction_id uuid,
-  p_new_status text DEFAULT 'validé',
+  p_new_status text DEFAULT 'success',
   p_external_payment_id text DEFAULT NULL,
   p_fallback_amount numeric DEFAULT 0
 )
@@ -677,11 +680,13 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'transaction_not_found');
   END IF;
 
-  IF LOWER(COALESCE(v_tx.status, '')) IN ('validé', 'valide', 'completed', 'paid', 'approved') THEN
+  IF LOWER(COALESCE(v_tx.status, '')) IN ('success', 'validé', 'valide', 'completed', 'paid', 'approved') THEN
     RETURN jsonb_build_object(
       'ok', true,
       'already_processed', true,
       'transaction_id', v_tx.id,
+      'user_id', v_tx.user_id,
+      'status', v_tx.status,
       'credited_amount', 0
     );
   END IF;
@@ -694,7 +699,7 @@ BEGIN
     );
   END IF;
 
-  v_target_status := COALESCE(NULLIF(TRIM(p_new_status), ''), 'validé');
+  v_target_status := COALESCE(NULLIF(TRIM(p_new_status), ''), 'success');
   v_credit := COALESCE(NULLIF(v_tx.amount, 0), NULLIF(p_fallback_amount, 0), 0);
 
   UPDATE public.transactions
@@ -711,7 +716,8 @@ BEGIN
         THEN COALESCE(saspay_payment_id, TRIM(p_external_payment_id))
       ELSE saspay_payment_id
     END,
-    receipt_ref = COALESCE(NULLIF(TRIM(receipt_ref), ''), NULLIF(TRIM(p_external_payment_id), ''))
+    receipt_ref = COALESCE(NULLIF(TRIM(receipt_ref), ''), NULLIF(TRIM(p_external_payment_id), '')),
+    reference = COALESCE(NULLIF(TRIM(reference), ''), NULLIF(TRIM(sonarapay_reference), ''), NULLIF(TRIM(receipt_ref), ''), NULLIF(TRIM(p_external_payment_id), ''))
   WHERE id = v_tx.id;
 
   IF v_credit > 0 AND v_tx.user_id IS NOT NULL THEN

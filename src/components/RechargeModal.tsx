@@ -15,6 +15,7 @@ import {
   COUNTRIES,
   TELEGRAM_SUPPORT_URL,
   buildFullPhoneNumber,
+  formatFCFA,
   formatXOF,
   isAdminPhone,
 } from '../constants/config';
@@ -27,6 +28,11 @@ interface RechargeModalProps {
   onClose: () => void;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
   onRefreshData?: () => Promise<void>;
+  onDepositConfirmed?: (
+    creditedAmount: number,
+    newBalance?: number | null,
+    transactionId?: string | null
+  ) => void;
 }
 
 const OPERATORS_BY_COUNTRY: Record<string, Array<{ code: string; label: string }>> = {
@@ -218,6 +224,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
   onClose,
   onNotify,
   onRefreshData,
+  onDepositConfirmed,
 }) => {
   const defaultCountry = COUNTRIES.find((c) => c.code === 'TG') ?? COUNTRIES[3];
 
@@ -258,6 +265,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
   // État d'attente Direct Push (SASPay / SonaraPay)
   const [activeProvider, setActiveProvider] = useState<PaymentProvider>('saspay');
   const [activePaymentId, setActivePaymentId] = useState<string | null>(null);
+  const [activeReference, setActiveReference] = useState<string | null>(null);
   const [sonaraPaymentUrl, setSonaraPaymentUrl] = useState<string>('');
   const [paidAmount, setPaidAmount] = useState<number>(0);
   const [pushInstructions, setPushInstructions] = useState<string>('');
@@ -341,6 +349,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
       setStep('form');
       setErrorMessage(null);
       setActivePaymentId(null);
+      setActiveReference(null);
       setSonaraPaymentUrl('');
       setNeedsPrepaymentOtp(false);
       setPrepaymentOtp('');
@@ -407,113 +416,104 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
     setAutoDetectedOperator(Boolean(detected));
   };
 
+  const handleConfirmSuccess = useCallback(
+    async (
+      creditedAmount: number,
+      newBalance?: number | null,
+      transactionId?: string | null
+    ) => {
+      clearPolling();
+      const finalAmt = Math.max(0, Math.round(Number(creditedAmount || amount || 0)));
+      setPaidAmount(finalAmt);
+      setStep('success');
+      if (onDepositConfirmed) {
+        onDepositConfirmed(finalAmt, newBalance ?? null, transactionId ?? activePaymentId);
+      }
+      if (onRefreshData) {
+        void onRefreshData();
+      }
+      onNotify('success', `Dépôt reçu : + ${formatFCFA(finalAmt)}`);
+    },
+    [activePaymentId, amount, clearPolling, onDepositConfirmed, onNotify, onRefreshData]
+  );
+
   const checkDirectPaymentStatus = useCallback(
-    async (paymentId: string, isManual = false) => {
-      if (!paymentId || isCheckingRef.current) return;
+    async (refOrId: string, isManual = false) => {
+      if (!refOrId || isCheckingRef.current) return;
       isCheckingRef.current = true;
       if (isManual) setVerifyingNow(true);
 
       try {
-        if (activeProvider === 'sonarapay') {
-          let nextStatus = 'en_attente';
-          let resolvedAmount = Number(amount || 0);
-          let resolvedViaApi = false;
-
-          try {
-            const accessToken = await getAccessToken();
-            const res = await fetch('/api/sonarapay/verify', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-              },
-              body: JSON.stringify({ transaction_id: paymentId }),
-            });
-            if (res.ok) {
-              const verifyData = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-              if (verifyData) {
-                resolvedViaApi = true;
-                nextStatus = String(verifyData.status || 'en_attente').toLowerCase();
-                if (verifyData.amount) {
-                  resolvedAmount = Number(verifyData.amount);
-                }
-              }
-            }
-          } catch {
-            // Repli lecture directe Supabase ci-dessous
-          }
-
-          if (!resolvedViaApi) {
-            const { data: txRow, error: txErr } = await supabase
-              .from('transactions')
-              .select('id, status, amount')
-              .eq('id', paymentId)
-              .maybeSingle();
-
-            if (txErr) {
-              if (isManual) {
-                onNotify('error', txErr.message || 'Impossible de vérifier le statut du paiement.');
-              }
-              return;
-            }
-            nextStatus = String(txRow?.status || 'en_attente').toLowerCase();
-            if (txRow?.amount) {
-              resolvedAmount = Number(txRow.amount);
-            }
-          }
-
-          if (['validé', 'valide', 'completed', 'paid', 'approved'].includes(nextStatus)) {
-            clearPolling();
-            setPaidAmount(resolvedAmount);
-            setStep('success');
-            if (onRefreshData) {
-              await onRefreshData();
-            }
-            onNotify('success', 'Recharge réussie ! Votre solde a été crédité.');
-          } else if (['failed', 'rejected', 'cancelled', 'expired'].includes(nextStatus)) {
-            clearPolling();
-            setStep('failed');
-            onNotify('error', 'Paiement annulé / expiré, réessayez');
-          }
-          return;
-        }
-
         const accessToken = await getAccessToken();
         const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
           Accept: 'application/json',
         };
         if (accessToken) {
           headers.Authorization = `Bearer ${accessToken}`;
         }
 
-        const res = await fetch('/api/saspay/verify', {
-          method: 'POST',
+        const params = new URLSearchParams({ reference: refOrId });
+        if (activePaymentId) {
+          params.set('transaction_id', activePaymentId);
+        }
+
+        const res = await fetch(`/api/check-deposit?${params.toString()}`, {
+          method: 'GET',
           headers,
-          body: JSON.stringify({ payment_id: paymentId }),
         });
 
         const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-        if (!res.ok) {
+        if (res.ok && data) {
+          const nextStatus = String(data.status || 'pending').toLowerCase();
+          const isPaid =
+            Boolean(data.paid) ||
+            ['success', 'validé', 'valide', 'completed', 'paid', 'approved'].includes(nextStatus);
+
+          if (isPaid) {
+            const finalAmt = Number(data.credited_amount || data.amount || amount || 0);
+            const newBalance =
+              data.new_balance !== undefined && data.new_balance !== null
+                ? Number(data.new_balance)
+                : null;
+            const txId = typeof data.transaction_id === 'string' ? data.transaction_id : null;
+            await handleConfirmSuccess(finalAmt, newBalance, txId);
+            return;
+          }
+
+          if (['failed', 'rejected', 'cancelled', 'expired'].includes(nextStatus)) {
+            clearPolling();
+            setStep('failed');
+            onNotify('error', 'Paiement annulé / expiré, réessayez');
+            return;
+          }
+
           if (isManual) {
-            const msg = formatBackendErrorMessage(res.status, data, '');
-            onNotify('error', msg);
+            onNotify('info', 'Paiement toujours en attente de confirmation opérateur.');
           }
           return;
         }
 
-        const nextStatus = String(data?.status || 'pending').toLowerCase();
-        if (['paid', 'validé', 'valide', 'completed', 'approved'].includes(nextStatus)) {
-          clearPolling();
-          const finalAmt = Number(data?.amount || amount || 0);
-          setPaidAmount(finalAmt);
-          setStep('success');
-          if (onRefreshData) {
-            await onRefreshData();
+        // Repli lecture directe Supabase en cas d'indisponibilité API
+        const { data: txRow, error: txErr } = await supabase
+          .from('transactions')
+          .select('id, status, amount')
+          .or(
+            `receipt_ref.eq.${refOrId},id.eq.${activePaymentId || '00000000-0000-0000-0000-000000000000'}`
+          )
+          .limit(1)
+          .maybeSingle();
+
+        if (txErr) {
+          if (isManual) {
+            onNotify('error', txErr.message || 'Impossible de vérifier le dépôt.');
           }
-          onNotify('success', 'Recharge réussie ! Votre solde a été crédité.');
-        } else if (['failed', 'rejected', 'cancelled', 'expired'].includes(nextStatus)) {
+          return;
+        }
+
+        const fallbackStatus = String(txRow?.status || 'pending').toLowerCase();
+        if (['success', 'validé', 'valide', 'completed', 'paid', 'approved'].includes(fallbackStatus)) {
+          await handleConfirmSuccess(Number(txRow?.amount || amount || 0), null, txRow?.id || null);
+        } else if (['failed', 'rejected', 'cancelled', 'expired'].includes(fallbackStatus)) {
           clearPolling();
           setStep('failed');
           onNotify('error', 'Paiement annulé / expiré, réessayez');
@@ -525,18 +525,19 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         if (isManual) setVerifyingNow(false);
       }
     },
-    [activeProvider, amount, clearPolling, getAccessToken, onNotify, onRefreshData]
+    [activePaymentId, amount, clearPolling, getAccessToken, handleConfirmSuccess, onNotify]
   );
 
-  // Polling automatique toutes les 5 secondes pendant 2 minutes (24 vérifications)
+  // Polling automatique toutes les 5 secondes pendant 3 minutes (36 vérifications)
   useEffect(() => {
-    if (!isOpen || step !== 'waiting' || !activePaymentId) {
+    const pollingRef = activeReference || activePaymentId;
+    if (!isOpen || step !== 'waiting' || !pollingRef) {
       clearPolling();
       return;
     }
 
     setPollCount(0);
-    const MAX_POLLS = 24; // 2 minutes (24 * 5s)
+    const MAX_POLLS = 36; // 3 minutes (36 * 5s)
     let ticks = 0;
 
     pollTimerRef.current = setInterval(() => {
@@ -548,12 +549,12 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         onNotify('error', 'Paiement annulé / expiré, réessayez');
         return;
       }
-      void checkDirectPaymentStatus(activePaymentId, false);
+      void checkDirectPaymentStatus(pollingRef, false);
     }, 5000);
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && activePaymentId) {
-        void checkDirectPaymentStatus(activePaymentId, false);
+      if (document.visibilityState === 'visible' && pollingRef) {
+        void checkDirectPaymentStatus(pollingRef, false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -562,7 +563,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
       document.removeEventListener('visibilitychange', handleVisibility);
       clearPolling();
     };
-  }, [isOpen, step, activePaymentId, checkDirectPaymentStatus, clearPolling, onNotify]);
+  }, [isOpen, step, activeReference, activePaymentId, checkDirectPaymentStatus, clearPolling, onNotify]);
 
   const handlePayNow = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -648,7 +649,11 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         }
 
         const txId = typeof data?.transaction_id === 'string' ? data.transaction_id : '';
-        if (!txId) {
+        const sonaraRef =
+          typeof data?.reference === 'string' && data.reference.trim()
+            ? data.reference.trim()
+            : txId;
+        if (!txId && !sonaraRef) {
           const msg = 'Réponse SonaraPay incomplète : transaction introuvable.';
           setErrorMessage(msg);
           onNotify('error', msg);
@@ -656,7 +661,8 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         }
 
         setActiveProvider('sonarapay');
-        setActivePaymentId(txId);
+        setActivePaymentId(txId || sonaraRef);
+        setActiveReference(sonaraRef);
         setSonaraPaymentUrl(typeof data?.payment_url === 'string' ? data.payment_url : '');
         setPushInstructions(typeof data?.instructions === 'string' ? data.instructions : '');
         setPostOtpRequired(false);
@@ -724,6 +730,10 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
       }
 
       const paymentId = typeof data?.payment_id === 'string' ? data.payment_id : '';
+      const saspayRef =
+        typeof data?.reference === 'string' && data.reference.trim()
+          ? data.reference.trim()
+          : paymentId;
       if (!paymentId) {
         const msg = 'Réponse serveur incomplète : identifiant de paiement manquant.';
         setErrorMessage(msg);
@@ -735,6 +745,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
       setActiveProvider('saspay');
       setSonaraPaymentUrl('');
       setActivePaymentId(paymentId);
+      setActiveReference(saspayRef);
       setPushInstructions(typeof data?.instructions === 'string' ? data.instructions : '');
       setPostOtpRequired(Boolean(data?.otp_required));
       setPostOtpValue('');
@@ -778,19 +789,20 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         return;
       }
       const nextStatus = String(data?.status || 'pending').toLowerCase();
-      if (nextStatus === 'paid') {
-        clearPolling();
-        setPaidAmount(Math.floor(Number(amount) || 0));
-        setStep('success');
-        if (onRefreshData) await onRefreshData();
-        onNotify('success', 'Recharge réussie !');
+      if (['paid', 'success', 'validé', 'completed'].includes(nextStatus)) {
+        const finalAmt = Math.floor(Number(data?.credited_amount || data?.amount || amount || 0));
+        const newBalance =
+          data?.new_balance !== undefined && data?.new_balance !== null
+            ? Number(data.new_balance)
+            : null;
+        await handleConfirmSuccess(finalAmt, newBalance, activePaymentId);
       } else if (nextStatus === 'failed') {
         clearPolling();
         setStep('failed');
         onNotify('error', 'Paiement annulé / expiré, réessayez');
       } else {
         setPostOtpRequired(false);
-        onNotify('info', 'Code OTP transmis, vérification en cours...');
+        onNotify('info', 'Code OTP transmis, vérification automatique en cours...');
       }
     } finally {
       setConfirmingOtp(false);
@@ -891,7 +903,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
                 En attente de confirmation...
               </h4>
               <p className="text-xs font-semibold text-[#5B2E91] leading-relaxed">
-                Vérifiez votre téléphone, validez le paiement avec votre code secret...
+                En attente de confirmation... Restez sur cette page, votre solde va se mettre à jour tout seul.
               </p>
               {pushInstructions && (
                 <p className="text-[11px] text-gray-600 bg-[#F6F5FA] border border-gray-200 rounded-xl p-2.5">
@@ -956,13 +968,16 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             )}
 
             <p className="text-[11px] text-gray-400">
-              Vérification automatique toutes les 5 secondes pendant 2 minutes ({Math.min(24, pollCount)}/24)
+              Vérification automatique toutes les 5 secondes pendant 3 minutes ({Math.min(36, pollCount)}/36)
             </p>
 
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => activePaymentId && void checkDirectPaymentStatus(activePaymentId, true)}
+                onClick={() => {
+                  const targetRef = activeReference || activePaymentId;
+                  if (targetRef) void checkDirectPaymentStatus(targetRef, true);
+                }}
                 disabled={verifyingNow}
                 className="min-h-[44px] rounded-xl bg-[#5B2E91] text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
               >
@@ -971,7 +986,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                <span>Vérifier maintenant</span>
+                <span>Vérifier mon dépôt</span>
               </button>
 
               <button
@@ -980,6 +995,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
                   clearPolling();
                   setStep('form');
                   setActivePaymentId(null);
+                  setActiveReference(null);
                 }}
                 className="min-h-[44px] rounded-xl bg-gray-100 text-gray-700 text-xs font-bold hover:bg-gray-200"
               >
@@ -992,14 +1008,12 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-9 h-9" />
             </div>
-            <div className="space-y-1">
-              <h4 className="text-lg font-extrabold text-emerald-700">Recharge réussie</h4>
+            <div className="space-y-2 px-2">
+              <div className="inline-flex items-center justify-center px-4 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-extrabold text-sm">
+                Dépôt reçu : + {formatFCFA(paidAmount || Math.floor(Number(amount) || 0))}
+              </div>
               <p className="text-xs text-gray-600">
-                Votre compte a été crédité de{' '}
-                <strong className="font-mono-num text-gray-900">
-                  {formatXOF(paidAmount || Math.floor(Number(amount) || 0))}
-                </strong>
-                .
+                Votre solde a été crédité automatiquement sans rechargement de page.
               </p>
             </div>
             <button
@@ -1030,6 +1044,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
                 onClick={() => {
                   setStep('form');
                   setActivePaymentId(null);
+                  setActiveReference(null);
                   setErrorMessage(null);
                 }}
                 className="w-full min-h-[46px] rounded-2xl bg-[#5B2E91] text-white font-bold text-sm"
