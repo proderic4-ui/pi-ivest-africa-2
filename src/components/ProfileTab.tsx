@@ -19,6 +19,7 @@ import {
   LogOut,
   Package,
   Phone,
+  RefreshCw,
   Send,
   Shield,
   ShieldCheck,
@@ -436,6 +437,176 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             Dossiers de compte
           </span>
         </button>
+      </section>
+
+      {/* 2.5 BOUTONS VÉRIFIER & ACTUALISER */}
+      <section className="mx-4 mt-3 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenRecharge}
+          className="flex-1 min-h-[44px] rounded-2xl bg-[#5B2E91] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition active:scale-95"
+        >
+          <CreditCard className="w-4 h-4" />
+          <span>J&apos;ai payé, vérifier</span>
+        </button>
+        <button
+          type="button"
+          onClick={async () => {
+            await onRefreshData();
+            onNotify('success', 'Historique actualisé');
+          }}
+          className="px-4 min-h-[44px] rounded-2xl bg-white border border-gray-200 text-gray-700 text-xs font-bold flex items-center gap-1.5 shadow-sm transition active:scale-95"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Actualiser</span>
+        </button>
+      </section>
+
+      {/* 2.6 TABLEAUX 10 DERNIERS DÉPÔTS & 10 DERNIERS RETRAITS */}
+      <section className="mx-4 mt-4 space-y-4">
+        {/* Tableau 1 : 10 derniers dépôts */}
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold text-gray-900 uppercase tracking-wide">10 derniers dépôts</h2>
+            <span className="text-[10px] text-gray-400 font-medium">Recharges &amp; Dépôts</span>
+          </div>
+          {(() => {
+            const deposits = transactions
+              .filter((tx) => {
+                const t = String(tx.type || '').toLowerCase();
+                return t === 'recharge' || t === 'deposit' || t === 'depot' || t === 'dépôt';
+              })
+              .slice(0, 10);
+
+            if (deposits.length === 0) {
+              return (
+                <div className="rounded-xl bg-[#F9F8FD] p-5 text-center text-xs text-gray-400">
+                  Aucun dépôt enregistré.
+                </div>
+              );
+            }
+
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-gray-100 text-gray-400 text-[10px] uppercase font-bold">
+                      <th className="pb-2">Date</th>
+                      <th className="pb-2">Montant</th>
+                      <th className="pb-2">Statut</th>
+                      <th className="pb-2">Référence</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50">
+                    {deposits.map((tx) => {
+                      const rawAmt = Number(tx.amount ?? tx.montant ?? 0);
+                      const hasValidAmount = Number.isFinite(rawAmt) && rawAmt > 0;
+                      const st = String(tx.status ?? tx.statut ?? 'pending').toLowerCase();
+                      const statusLabel = ['success', 'validé', 'valide', 'completed', 'paid', 'approved'].includes(st)
+                        ? 'Validé'
+                        : ['failed', 'rejected', 'cancelled', 'expired'].includes(st)
+                        ? 'Échoué'
+                        : 'En cours';
+                      const statusClass = statusLabel === 'Validé' ? 'text-emerald-600 bg-emerald-50' : statusLabel === 'Échoué' ? 'text-rose-600 bg-rose-50' : 'text-amber-600 bg-amber-50';
+                      const refStr = tx.reference || tx.receipt_ref || tx.sonarapay_reference || tx.saspay_payment_id || tx.id.slice(0, 8);
+
+                      return (
+                        <tr key={tx.id} className="hover:bg-gray-50/50">
+                          <td className="py-2.5 text-gray-600 tabular-nums">{formatDateTimeDDMMYYYY(tx.created_at)}</td>
+                          <td className="py-2.5 font-bold tabular-nums">
+                            {hasValidAmount ? (
+                              <span className="text-emerald-700">+{formatXOF(rawAmt)}</span>
+                            ) : (
+                              <span className="text-red-600 font-extrabold">Erreur montant</span>
+                            )}
+                          </td>
+                          <td className="py-2.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusClass}`}>
+                              {statusLabel}
+                            </span>
+                          </td>
+                          <td className="py-2.5 text-gray-500 font-mono text-[11px] truncate max-w-[100px]">{refStr}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Tableau 2 : 10 derniers retraits */}
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold text-gray-900 uppercase tracking-wide">10 derniers retraits</h2>
+            <span className="text-[10px] text-gray-400 font-medium">Retraits Mobile Money</span>
+          </div>
+          {(() => {
+            const withdrawals = transactions
+              .filter((tx) => {
+                const t = String(tx.type || '').toLowerCase();
+                return t === 'retrait' || t === 'withdrawal' || t === 'withdraw';
+              })
+              .slice(0, 10);
+
+            if (withdrawals.length === 0) {
+              return (
+                <div className="rounded-xl bg-[#F9F8FD] p-5 text-center text-xs text-gray-400">
+                  Aucun retrait enregistré.
+                </div>
+              );
+            }
+
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-gray-100 text-gray-400 text-[10px] uppercase font-bold">
+                      <th className="pb-2">Date</th>
+                      <th className="pb-2">Montant</th>
+                      <th className="pb-2">Statut</th>
+                      <th className="pb-2">Référence</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50">
+                    {withdrawals.map((tx) => {
+                      const rawAmt = Number(tx.amount ?? tx.montant ?? 0);
+                      const hasValidAmount = Number.isFinite(rawAmt) && rawAmt > 0;
+                      const st = String(tx.status ?? tx.statut ?? 'pending').toLowerCase();
+                      const statusLabel = ['success', 'validé', 'valide', 'completed', 'paid', 'approved'].includes(st)
+                        ? 'Validé'
+                        : ['failed', 'rejected', 'cancelled', 'expired'].includes(st)
+                        ? 'Rejeté'
+                        : 'En cours';
+                      const statusClass = statusLabel === 'Validé' ? 'text-emerald-600 bg-emerald-50' : statusLabel === 'Rejeté' ? 'text-rose-600 bg-rose-50' : 'text-amber-600 bg-amber-50';
+                      const refStr = tx.reference || tx.receipt_ref || tx.id.slice(0, 8);
+
+                      return (
+                        <tr key={tx.id} className="hover:bg-gray-50/50">
+                          <td className="py-2.5 text-gray-600 tabular-nums">{formatDateTimeDDMMYYYY(tx.created_at)}</td>
+                          <td className="py-2.5 font-bold tabular-nums">
+                            {hasValidAmount ? (
+                              <span className="text-red-600">-{formatXOF(rawAmt)}</span>
+                            ) : (
+                              <span className="text-red-600 font-extrabold">Erreur montant</span>
+                            )}
+                          </td>
+                          <td className="py-2.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusClass}`}>
+                              {statusLabel}
+                            </span>
+                          </td>
+                          <td className="py-2.5 text-gray-500 font-mono text-[11px] truncate max-w-[100px]">{refStr}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </div>
       </section>
 
       {/* 3. BANNIÈRE PROMOTIONNELLE ÉCOSYSTÈME PI INVEST */}

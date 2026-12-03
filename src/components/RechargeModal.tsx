@@ -537,7 +537,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
     }
 
     setPollCount(0);
-    const MAX_POLLS = 36; // 3 minutes (36 * 5s)
+    const MAX_POLLS = 12; // 2 minutes (12 * 10s)
     let ticks = 0;
 
     pollTimerRef.current = setInterval(() => {
@@ -550,7 +550,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         return;
       }
       void checkDirectPaymentStatus(pollingRef, false);
-    }, 5000);
+    }, 10000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && pollingRef) {
@@ -968,7 +968,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             )}
 
             <p className="text-[11px] text-gray-400">
-              Vérification automatique toutes les 5 secondes pendant 3 minutes ({Math.min(36, pollCount)}/36)
+              Vérification automatique toutes les 10 secondes pendant 2 minutes ({Math.min(12, pollCount)}/12)
             </p>
 
             <div className="grid grid-cols-2 gap-2 pt-1">
@@ -986,7 +986,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                <span>Vérifier mon dépôt</span>
+                <span>J&apos;ai payé, vérifier</span>
               </button>
 
               <button

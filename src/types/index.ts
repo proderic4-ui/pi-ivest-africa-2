@@ -130,8 +130,13 @@ export interface Transaction {
   title?: string | null;
   amount: number;
   net_amount?: number | null;
+  montant?: number | null;
   status: TransactionStatus;
+  statut?: TransactionStatus;
   receipt_ref?: string | null;
+  reference?: string | null;
+  sonarapay_reference?: string | null;
+  saspay_payment_id?: string | null;
   phone_number?: string | null;
   country?: string | null;
   payment_method?: string | null;
