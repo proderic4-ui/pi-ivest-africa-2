@@ -137,14 +137,28 @@ export default async function handler(req, res) {
 
     const body = await readJsonBody(req);
     const rawAmount = Number(String(body.amount ?? '').replace(/\s+/g, '').replace(',', '.'));
-    if (!Number.isFinite(rawAmount) || rawAmount < 100) {
+    if (!Number.isFinite(rawAmount) || rawAmount < 2000) {
       res.status(400).json({
-        error: 'Montant invalide (minimum 100 FCFA).',
+        error: 'Le dépôt minimum est de 2 000 FCFA',
         code: 'invalid_amount',
       });
       return;
     }
-    const amountInt = Math.round(rawAmount);
+    if (rawAmount > 1000000) {
+      res.status(400).json({
+        error: 'Le dépôt maximum est de 1 000 000 FCFA',
+        code: 'invalid_amount',
+      });
+      return;
+    }
+    if (!Number.isInteger(rawAmount) || rawAmount % 100 !== 0) {
+      res.status(400).json({
+        error: 'Veuillez entrer un montant multiple de 100',
+        code: 'invalid_amount_step',
+      });
+      return;
+    }
+    const amountInt = rawAmount;
 
     const countryCode = String(body.countryCode || body.country || '').trim().toUpperCase();
     if (!COUNTRY_NAMES[countryCode]) {

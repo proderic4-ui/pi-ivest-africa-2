@@ -568,13 +568,26 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
-    const numericAmount = Math.floor(Number(amount));
-    if (!Number.isFinite(numericAmount) || numericAmount < 100) {
-      const msg = 'Montant minimum : 100 XOF.';
+    const rawNum = Number(String(amount).trim());
+    if (!Number.isFinite(rawNum) || rawNum < 2000) {
+      const msg = 'Le dépôt minimum est de 2 000 FCFA';
       setErrorMessage(msg);
       onNotify('error', msg);
       return;
     }
+    if (rawNum > 1000000) {
+      const msg = 'Le dépôt maximum est de 1 000 000 FCFA';
+      setErrorMessage(msg);
+      onNotify('error', msg);
+      return;
+    }
+    if (!Number.isInteger(rawNum) || rawNum % 100 !== 0) {
+      const msg = 'Veuillez entrer un montant multiple de 100';
+      setErrorMessage(msg);
+      onNotify('error', msg);
+      return;
+    }
+    const numericAmount = rawNum;
 
     const fullPhoneDigits = buildFullPhoneNumber(selectedCountry, phoneInput).replace(/\D/g, '');
     if (!fullPhoneDigits || fullPhoneDigits.length < 8) {
@@ -1114,22 +1127,29 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             {/* Montant à recharger */}
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Montant à recharger (minimum 100 XOF)
+                Montant à recharger (minimum 2 000 FCFA · palier de 100 FCFA)
               </label>
               <input
                 type="number"
-                min={100}
-                step="1"
+                min={2000}
+                max={1000000}
+                step={100}
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  setAmount(e.target.value);
+                  setErrorMessage(null);
+                }}
                 className="w-full min-h-[46px] px-4 rounded-xl bg-[#F6F5FA] border border-gray-200 text-sm font-mono-num font-bold text-gray-900 focus:outline-none focus:border-[#5B2E91]"
               />
-              <div className="grid grid-cols-4 gap-1.5 mt-2">
-                {[100, 2000, 5000, 10000].map((preset) => (
+              <div className="grid grid-cols-3 gap-1.5 mt-2">
+                {[2000, 5000, 10000, 20000, 50000, 100000].map((preset) => (
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => setAmount(String(preset))}
+                    onClick={() => {
+                      setAmount(String(preset));
+                      setErrorMessage(null);
+                    }}
                     className={`py-2 rounded-lg text-[11px] font-bold font-mono-num border transition ${
                       Number(amount) === preset
                         ? 'bg-[#5B2E91] text-white border-[#5B2E91]'

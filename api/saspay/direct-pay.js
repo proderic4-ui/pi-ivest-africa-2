@@ -63,10 +63,35 @@ export default async function handler(req, res) {
     }
 
     const body = await readJsonBody(req);
-    const parsedAmount = formatAmountDecimal(body.amount);
-    if (!parsedAmount || parsedAmount.numeric < 100) {
+    const rawNumeric = Number(String(body.amount ?? '').replace(/\s+/g, '').replace(',', '.'));
+    if (!Number.isFinite(rawNumeric) || rawNumeric < 2000) {
       res.status(400).json({
-        error: 'Montant invalide (minimum 100 XOF).',
+        error: 'Le dépôt minimum est de 2 000 FCFA',
+        code: 'invalid_amount',
+        status: 400,
+      });
+      return;
+    }
+    if (rawNumeric > 1000000) {
+      res.status(400).json({
+        error: 'Le dépôt maximum est de 1 000 000 FCFA',
+        code: 'invalid_amount',
+        status: 400,
+      });
+      return;
+    }
+    if (!Number.isInteger(rawNumeric) || rawNumeric % 100 !== 0) {
+      res.status(400).json({
+        error: 'Veuillez entrer un montant multiple de 100',
+        code: 'invalid_amount_step',
+        status: 400,
+      });
+      return;
+    }
+    const parsedAmount = formatAmountDecimal(rawNumeric);
+    if (!parsedAmount) {
+      res.status(400).json({
+        error: 'Le dépôt minimum est de 2 000 FCFA',
         code: 'invalid_amount',
         status: 400,
       });
