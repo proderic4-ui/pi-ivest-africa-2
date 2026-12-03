@@ -1,0 +1,6 @@
+{
+  "name": "Pi Invest Africa",
+  "description": "Plateforme mobile d'investissement VIP et de rendement quotidien en FCFA (XOF) pour l'Afrique de l'Ouest.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
