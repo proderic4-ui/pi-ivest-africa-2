@@ -22,7 +22,7 @@ import {
   formatShortDate,
   formatXOF,
   isUserAdmin,
-  resolveWithdrawalMethod,
+  resolveWithdrawalDisplayData,
 } from '../constants/config';
 import { supabase } from '../lib/supabase';
 import { adminActivateVipPlanRpc } from '../lib/supabaseHelpers';
@@ -243,9 +243,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         owner?.full_name ||
         owner?.name ||
         (owner?.phone ? formatDisplayPhone(owner.phone) : first.phone_number || 'Utilisateur');
-      const methodLabel = resolveWithdrawalMethod(first) || 'Non précisé';
+      const wDisplay = resolveWithdrawalDisplayData(first, owner);
       onSuccess(
-        `Nouveau retrait : ${who} - ${formatFCFA(first.amount)} (${methodLabel})`
+        `Nouveau retrait : ${who} - ${formatFCFA(first.amount)} (${wDisplay.flag} ${wDisplay.methodAndCountry})`
       );
     }
   }, [hasAccess, loading, pendingWithdrawals, usersById, onSuccess]);
@@ -567,13 +567,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="max-h-72 overflow-y-auto divide-y divide-white/10">
                       {pendingWithdrawals.map((w) => {
                         const owner = usersById[w.user_id];
+                        const wDisplay = resolveWithdrawalDisplayData(w, owner);
                         const who =
                           owner?.full_name ||
                           owner?.name ||
                           (owner?.phone
-                            ? formatDisplayPhone(owner.phone)
-                            : w.phone_number
-                            ? formatDisplayPhone(w.phone_number)
+                            ? formatDisplayPhone(owner.phone, owner.country)
+                            : wDisplay.rawReceptionPhone
+                            ? `${wDisplay.flag} ${wDisplay.receptionPhone}`
                             : 'Utilisateur');
                         return (
                           <button
@@ -591,7 +592,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </span>
                             </div>
                             <p className="text-xs font-bold text-[#ffb703]">
-                              {formatFCFA(w.amount)} · {resolveWithdrawalMethod(w) || 'Non précisé'} ·{' '}
+                              {formatFCFA(w.amount)} · {wDisplay.flag} {wDisplay.methodAndCountry} ·{' '}
                               {formatRelativeTimeFR(w.created_at)}
                             </p>
                           </button>
@@ -828,10 +829,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         ? Number(w.net_amount)
                         : defaultNet;
                     const owner = usersById[w.user_id];
+                    const wDisplay = resolveWithdrawalDisplayData(w, owner);
                     const ownerName =
                       owner?.full_name ||
                       owner?.name ||
-                      `Membre ${owner?.country || w.country || 'Pi Invest'}`;
+                      `Membre ${wDisplay.pays !== 'Non précisé' ? wDisplay.pays : 'Pi Invest'}`;
 
                     return (
                       <div
@@ -844,19 +846,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-sm font-extrabold text-white">{ownerName}</p>
-                            <p className="text-xs font-semibold text-[#ffb703] mt-0.5">
-                              Méthode :{' '}
-                              {(() => {
-                                const methodLabel = resolveWithdrawalMethod(w);
-                                return methodLabel
-                                  ? `${methodLabel} · ${w.country || owner?.country || 'Zone XOF'}`
-                                  : 'Non précisé';
-                              })()}
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-bold text-white">
+                                {wDisplay.flag} Pays : {wDisplay.pays}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-[#F5A623]/20 text-[10px] font-bold text-[#ffb703]">
+                                Opérateur choisi : {wDisplay.operateur}
+                              </span>
+                            </div>
+                            <p className="text-sm font-extrabold text-white">
+                              {wDisplay.flag} {ownerName}
                             </p>
-                            <p className="text-base font-extrabold font-mono-num text-white mt-0.5">
-                              {w.phone_number ? formatDisplayPhone(w.phone_number) : 'Numéro inconnu'}
+                            <p className="text-xs font-semibold text-[#ffb703]">
+                              Méthode : {wDisplay.methodAndCountry}
+                            </p>
+                            <p className="text-[10px] uppercase tracking-wider text-purple-200/75 font-bold pt-0.5">
+                              NUMÉRO DE RÉCEPTION
+                            </p>
+                            <p className="text-base font-extrabold font-mono-num text-white">
+                              {wDisplay.rawReceptionPhone
+                                ? `${wDisplay.flag} ${wDisplay.receptionPhone}`
+                                : 'Numéro inconnu'}
                             </p>
                             <p className="text-[11px] text-purple-200/75 mt-0.5">
                               Demandé le {formatShortDate(w.created_at)}
@@ -924,6 +935,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h3>
                 <div className="rounded-2xl bg-[#2d1254]/75 border border-white/10 divide-y divide-white/10">
                   {processedWithdrawals.slice(0, 15).map((w) => {
+                    const owner = usersById[w.user_id];
+                    const wDisplay = resolveWithdrawalDisplayData(w, owner);
                     const isPaid =
                       w.status === 'completed' ||
                       w.status === 'approved';
@@ -931,11 +944,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div key={w.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
                         <div>
                           <p className="font-mono-num font-bold text-white">
-                            {w.phone_number ? formatDisplayPhone(w.phone_number) : '-'}
+                            {wDisplay.rawReceptionPhone
+                              ? `${wDisplay.flag} ${wDisplay.receptionPhone}`
+                              : '-'}
                           </p>
                           <p className="text-purple-200/70">
-                            {w.country || '-'} · {resolveWithdrawalMethod(w) || 'Non précisé'} ·{' '}
-                            {formatShortDate(w.created_at)}
+                            Méthode : {wDisplay.methodAndCountry} · {formatShortDate(w.created_at)}
                           </p>
                         </div>
                         <div className="text-right shrink-0">

@@ -18,12 +18,14 @@ import {
   WITHDRAWAL_OPERATORS_BY_COUNTRY,
   buildFullPhoneNumber,
   formatFCFA,
+  formatReceptionPhone,
   formatXOF,
   getLomeDateKey,
+  resolveWithdrawalDisplayData,
 } from '../constants/config';
 import { supabase } from '../lib/supabase';
 import { writeLocalTransaction } from '../lib/transactions';
-import { Country, Profile, Transaction } from '../types';
+import { Profile, Transaction } from '../types';
 
 const DAILY_LIMIT_REACHED_MESSAGE =
   "Limite atteinte : vous avez déjà fait vos 2 retraits du jour. Vous pourrez refaire un retrait demain.";
@@ -82,13 +84,8 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
   onError,
   onRefreshData,
 }) => {
-  const initialCountry =
-    WITHDRAWAL_COUNTRIES.find((c) => c.name === profile.country) ?? WITHDRAWAL_COUNTRIES[0];
-
-  const [selectedCountry, setSelectedCountry] = useState<Country>(initialCountry);
-  const [operator, setOperator] = useState<string>(
-    () => (WITHDRAWAL_OPERATORS_BY_COUNTRY[initialCountry.code] ?? ['Moov Togo'])[0]
-  );
+  const [selectedCountryCode, setSelectedCountryCode] = useState<string>('');
+  const [operator, setOperator] = useState<string>('');
   const [receivePhone, setReceivePhone] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -96,49 +93,72 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [serverDailyCount, setServerDailyCount] = useState<number | null>(null);
   const [serverLomeDate, setServerLomeDate] = useState<string | null>(null);
+  const [savedQuickAccount, setSavedQuickAccount] = useState<{
+    countryCode: string;
+    countryName: string;
+    flag: string;
+    operator: string;
+    phone: string;
+  } | null>(null);
+
+  const selectedCountry = useMemo(
+    () => WITHDRAWAL_COUNTRIES.find((c) => c.code === selectedCountryCode) ?? null,
+    [selectedCountryCode]
+  );
 
   const availableOperators = useMemo(
-    () => WITHDRAWAL_OPERATORS_BY_COUNTRY[selectedCountry.code] ?? WITHDRAWAL_OPERATORS_BY_COUNTRY.TG,
-    [selectedCountry.code]
+    () => (selectedCountry ? WITHDRAWAL_OPERATORS_BY_COUNTRY[selectedCountry.code] ?? [] : []),
+    [selectedCountry]
   );
 
   useEffect(() => {
     if (!isOpen) {
+      setSelectedCountryCode('');
+      setOperator('');
+      setReceivePhone('');
+      setAmountInput('');
       setFormError(null);
       setSubmittedMessage(null);
       return;
     }
+
     try {
       const savedRaw = localStorage.getItem(`pi_withdraw_account_${profile.id}`);
-      if (!savedRaw) return;
+      if (!savedRaw) {
+        setSavedQuickAccount(null);
+        return;
+      }
       const saved = JSON.parse(savedRaw) as {
         countryCode?: string;
         operator?: string;
         network?: string;
         phone?: string;
       };
-      let targetCountry = initialCountry;
-      if (saved.countryCode) {
-        const matched = WITHDRAWAL_COUNTRIES.find((c) => c.code === saved.countryCode);
-        if (matched) {
-          targetCountry = matched;
-          setSelectedCountry(matched);
-        }
-      }
-      const opsForCountry = WITHDRAWAL_OPERATORS_BY_COUNTRY[targetCountry.code] ?? [];
-      const savedOp = saved.operator || saved.network || '';
-      if (savedOp && opsForCountry.includes(savedOp)) {
-        setOperator(savedOp);
-      } else if (opsForCountry.length > 0) {
-        setOperator(opsForCountry[0]);
-      }
-      if (saved.phone && !receivePhone) {
-        setReceivePhone(saved.phone);
+      const matchedCountry = WITHDRAWAL_COUNTRIES.find((c) => c.code === saved.countryCode);
+      const savedOp = String(saved.operator || saved.network || '').trim();
+      const opsForCountry = matchedCountry
+        ? WITHDRAWAL_OPERATORS_BY_COUNTRY[matchedCountry.code] ?? []
+        : [];
+      if (
+        matchedCountry &&
+        savedOp &&
+        !/saspay/i.test(savedOp) &&
+        opsForCountry.includes(savedOp) &&
+        saved.phone
+      ) {
+        setSavedQuickAccount({
+          countryCode: matchedCountry.code,
+          countryName: matchedCountry.name,
+          flag: matchedCountry.flag,
+          operator: savedOp,
+          phone: saved.phone,
+        });
+      } else {
+        setSavedQuickAccount(null);
       }
     } catch {
-      // Ignore invalid local storage entry
+      setSavedQuickAccount(null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, profile.id]);
 
   useEffect(() => {
@@ -263,6 +283,29 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
       return;
     }
 
+    if (!selectedCountry) {
+      const msg = 'Veuillez choisir votre pays de réception.';
+      setFormError(msg);
+      onError(msg);
+      return;
+    }
+
+    const chosenOperator = String(operator || '').trim();
+    if (!chosenOperator || !availableOperators.includes(chosenOperator)) {
+      const msg = 'Veuillez choisir votre moyen de paiement.';
+      setFormError(msg);
+      onError(msg);
+      return;
+    }
+
+    const cleanDigits = receivePhone.replace(/\D/g, '');
+    if (cleanDigits.length < 7) {
+      const msg = 'Veuillez saisir un numéro de téléphone valide pour recevoir l’argent.';
+      setFormError(msg);
+      onError(msg);
+      return;
+    }
+
     if (grossAmount < MIN_WITHDRAWAL_AMOUNT) {
       const msg = 'Retrait minimum 1 000 FCFA';
       setFormError(msg);
@@ -277,23 +320,11 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
       return;
     }
 
-    const cleanDigits = receivePhone.replace(/\D/g, '');
-    if (cleanDigits.length < 7) {
-      const msg = 'Veuillez saisir un numéro de téléphone valide pour recevoir l’argent.';
-      setFormError(msg);
-      onError(msg);
-      return;
-    }
-
+    const pays = selectedCountry.name;
+    const operateur = chosenOperator;
+    const methodePaiement = chosenOperator;
+    const numeroReception = formatReceptionPhone(selectedCountry, cleanDigits);
     const fullReceivePhone = buildFullPhoneNumber(selectedCountry, cleanDigits);
-
-    const chosenOperator = String(operator || availableOperators[0] || '').trim();
-    if (!chosenOperator) {
-      const msg = 'Veuillez sélectionner un opérateur de réception.';
-      setFormError(msg);
-      onError(msg);
-      return;
-    }
 
     setSubmitting(true);
     try {
@@ -318,12 +349,16 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
             },
             body: JSON.stringify({
               amount: grossAmount,
-              method: chosenOperator,
-              operator: chosenOperator,
-              withdrawal_method: chosenOperator,
-              payment_method: chosenOperator,
-              phone: fullReceivePhone,
-              country: selectedCountry.name,
+              pays,
+              operateur,
+              methode_paiement: methodePaiement,
+              numero_reception: numeroReception,
+              method: methodePaiement,
+              operator: operateur,
+              withdrawal_method: methodePaiement,
+              payment_method: methodePaiement,
+              phone: numeroReception,
+              country: pays,
             }),
           });
 
@@ -366,13 +401,31 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
 
       if (!handledViaServer) {
         // 2. Appel atomique côté base via RPC sécurisé (verrouille le solde & vérifie la limite Lomé)
-        const { data: rpcData, error: rpcError } = await supabase.rpc('request_manual_withdrawal', {
+        let rpcRes = await supabase.rpc('request_manual_withdrawal', {
           p_amount: grossAmount,
-          p_method: chosenOperator,
+          p_method: methodePaiement,
           p_phone: fullReceivePhone,
-          p_country: selectedCountry.name,
+          p_country: pays,
+          p_operateur: operateur,
+          p_methode_paiement: methodePaiement,
+          p_numero_reception: numeroReception,
         });
 
+        if (
+          rpcRes.error &&
+          (rpcRes.error.code === '42883' ||
+            rpcRes.error.code === 'PGRST202' ||
+            rpcRes.error.message.toLowerCase().includes('could not find the function'))
+        ) {
+          rpcRes = await supabase.rpc('request_manual_withdrawal', {
+            p_amount: grossAmount,
+            p_method: methodePaiement,
+            p_phone: fullReceivePhone,
+            p_country: pays,
+          });
+        }
+
+        const { data: rpcData, error: rpcError } = rpcRes;
         const rpcErrMsg = String(
           rpcError?.message || (rpcData as { error?: string } | null)?.error || ''
         );
@@ -419,7 +472,13 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
           }
 
           if (resObj.transaction) {
-            writeLocalTransaction(resObj.transaction);
+            writeLocalTransaction({
+              ...resObj.transaction,
+              pays,
+              methode_paiement: methodePaiement,
+              operateur,
+              numero_reception: numeroReception,
+            });
           }
         } else {
           // 3. Repli sécurisé avec vérification en base des retraits du jour (Africa/Lome)
@@ -452,66 +511,78 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
             return;
           }
 
-        const newBalance = walletBalance - grossAmount;
-        const { error: balanceError } = await supabase
-          .from('profiles')
-          .update({ wallet_balance: newBalance })
-          .eq('id', profile.id)
-          .gte('wallet_balance', grossAmount);
+          const newBalance = walletBalance - grossAmount;
+          const { error: balanceError } = await supabase
+            .from('profiles')
+            .update({ wallet_balance: newBalance })
+            .eq('id', profile.id)
+            .gte('wallet_balance', grossAmount);
 
-        if (balanceError) {
-          const msg = balanceError.message || 'Impossible de bloquer le montant sur votre solde.';
-          setFormError(msg);
-          onError(msg);
-          return;
-        }
+          if (balanceError) {
+            const msg = balanceError.message || 'Impossible de bloquer le montant sur votre solde.';
+            setFormError(msg);
+            onError(msg);
+            return;
+          }
 
-        const fallbackPayload: Record<string, unknown> = {
-          user_id: profile.id,
-          type: 'withdrawal',
-          status: 'pending',
-          amount: grossAmount,
-          net_amount: netAmount,
-          phone_number: `+${fullReceivePhone}`,
-          country: selectedCountry.name,
-          payment_method: chosenOperator,
-          title: `Retrait ${formatFCFA(grossAmount)} - ${chosenOperator} - En cours`,
-          description: `Retrait ${formatFCFA(grossAmount)} - ${chosenOperator} - +${fullReceivePhone} - En cours`,
-        };
+          const fallbackPayload: Record<string, unknown> = {
+            user_id: profile.id,
+            type: 'withdrawal',
+            status: 'pending',
+            amount: grossAmount,
+            net_amount: netAmount,
+            pays,
+            methode_paiement: methodePaiement,
+            operateur,
+            numero_reception: numeroReception,
+            phone_number: numeroReception,
+            country: pays,
+            payment_method: methodePaiement,
+            operator: operateur,
+            withdrawal_method: methodePaiement,
+            title: `Retrait ${formatFCFA(grossAmount)} - ${methodePaiement} - ${pays} - En cours`,
+            description: `Retrait ${formatFCFA(grossAmount)} - ${methodePaiement} (${pays}) - ${numeroReception} - En cours`,
+          };
 
-        let insertedTx: Transaction[] | null = null;
-        let txError: { message: string } | null = null;
+          let insertedTx: Transaction[] | null = null;
+          let txError: { message: string } | null = null;
 
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const res = await supabase.from('transactions').insert(fallbackPayload).select('*');
-          if (!res.error) {
-            insertedTx = (res.data ?? null) as Transaction[] | null;
-            txError = null;
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const res = await supabase.from('transactions').insert(fallbackPayload).select('*');
+            if (!res.error) {
+              insertedTx = (res.data ?? null) as Transaction[] | null;
+              txError = null;
+              break;
+            }
+            txError = { message: res.error.message };
+            const colMatch = res.error.message.match(/Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i);
+            if (colMatch?.[1] && colMatch[1] in fallbackPayload) {
+              delete fallbackPayload[colMatch[1]];
+              continue;
+            }
             break;
           }
-          txError = { message: res.error.message };
-          const colMatch = res.error.message.match(/Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i);
-          if (colMatch?.[1] && colMatch[1] in fallbackPayload) {
-            delete fallbackPayload[colMatch[1]];
-            continue;
+
+          if (txError) {
+            await supabase
+              .from('profiles')
+              .update({ wallet_balance: walletBalance })
+              .eq('id', profile.id);
+            const msg = txError.message || "Erreur lors de l'enregistrement du retrait.";
+            setFormError(msg);
+            onError(msg);
+            return;
           }
-          break;
-        }
 
-        if (txError) {
-          await supabase
-            .from('profiles')
-            .update({ wallet_balance: walletBalance })
-            .eq('id', profile.id);
-          const msg = txError.message || "Erreur lors de l'enregistrement du retrait.";
-          setFormError(msg);
-          onError(msg);
-          return;
-        }
-
-        if (Array.isArray(insertedTx) && insertedTx[0]) {
-          writeLocalTransaction(insertedTx[0]);
-        }
+          if (Array.isArray(insertedTx) && insertedTx[0]) {
+            writeLocalTransaction({
+              ...insertedTx[0],
+              pays,
+              methode_paiement: methodePaiement,
+              operateur,
+              numero_reception: numeroReception,
+            });
+          }
         }
       }
 
@@ -636,13 +707,129 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
               </div>
             )}
 
-            {/* Montant à retirer */}
+            {savedQuickAccount && (
+              <button
+                type="button"
+                disabled={hasPendingWithdrawal || submitting}
+                onClick={() => {
+                  setSelectedCountryCode(savedQuickAccount.countryCode);
+                  setOperator(savedQuickAccount.operator);
+                  setReceivePhone(savedQuickAccount.phone);
+                  if (formError) setFormError(null);
+                }}
+                className="w-full rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 px-3 py-2 text-left text-[11px] font-bold text-[#5B2E91] transition disabled:opacity-50"
+              >
+                Pré-remplir avec mon compte enregistré : {savedQuickAccount.flag}{' '}
+                {savedQuickAccount.operator} ({savedQuickAccount.countryName}) ·{' '}
+                {formatWithdrawPhoneShort(savedQuickAccount.phone)}
+              </button>
+            )}
+
+            {/* 1. Pays de réception (obligatoire en premier) */}
+            <div>
+              <label
+                htmlFor="withdraw-country"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                1. Pays de réception
+              </label>
+              <div className="relative">
+                <Globe className="w-4 h-4 text-[#5B2E91] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  id="withdraw-country"
+                  required
+                  disabled={hasPendingWithdrawal || submitting}
+                  value={selectedCountryCode}
+                  onChange={(e) => {
+                    const nextCode = e.target.value;
+                    setSelectedCountryCode(nextCode);
+                    setOperator('');
+                    if (formError) setFormError(null);
+                  }}
+                  className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#F6F5FA] border border-gray-200 text-gray-900 text-sm font-medium focus:outline-none focus:border-[#5B2E91] disabled:opacity-60"
+                >
+                  <option value="">-- Choisir votre pays --</option>
+                  {WITHDRAWAL_COUNTRIES.map((country) => (
+                    <option key={country.code} value={country.code}>
+                      {country.flag} {country.name} ({country.dialCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* 2. Moyen de paiement / Opérateur */}
+            <div>
+              <label
+                htmlFor="withdraw-operator"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                2. Moyen de paiement / Opérateur
+              </label>
+              <select
+                id="withdraw-operator"
+                required
+                disabled={hasPendingWithdrawal || submitting || !selectedCountry}
+                value={operator}
+                onChange={(e) => {
+                  setOperator(e.target.value);
+                  if (formError) setFormError(null);
+                }}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[#F6F5FA] border border-gray-200 text-gray-900 text-sm font-medium focus:outline-none focus:border-[#5B2E91] disabled:opacity-60"
+              >
+                <option value="">
+                  {selectedCountry
+                    ? `-- Choisir votre moyen de paiement (${selectedCountry.name}) --`
+                    : "-- Choisissez d'abord votre pays --"}
+                </option>
+                {availableOperators.map((op) => (
+                  <option key={op} value={op}>
+                    {op}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 3. Numéro de téléphone pour recevoir l'argent */}
+            <div>
+              <label
+                htmlFor="withdraw-phone"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                3. Numéro de réception
+              </label>
+              <div className="flex items-stretch rounded-xl bg-[#F6F5FA] border border-gray-200 focus-within:border-[#5B2E91] overflow-hidden">
+                <div className="px-3 flex items-center gap-1 bg-purple-50 border-r border-gray-200 text-xs font-mono-num font-bold text-[#5B2E91] shrink-0">
+                  <span>{selectedCountry ? selectedCountry.flag : '🌍'}</span>
+                  <span>{selectedCountry ? selectedCountry.dialCode : '+--'}</span>
+                </div>
+                <input
+                  id="withdraw-phone"
+                  type="tel"
+                  inputMode="numeric"
+                  required
+                  disabled={hasPendingWithdrawal || submitting || !selectedCountry}
+                  value={receivePhone}
+                  onChange={(e) => {
+                    setReceivePhone(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder={selectedCountry ? 'Ex: 90 00 00 00' : 'Choisissez un pays'}
+                  className="w-full min-h-[48px] px-3 bg-transparent text-gray-900 placeholder-gray-400 text-sm font-mono-num focus:outline-none disabled:opacity-60"
+                />
+                <div className="pr-3 flex items-center text-gray-400">
+                  <Phone className="w-4 h-4" />
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Montant à retirer */}
             <div>
               <label
                 htmlFor="withdraw-amount"
                 className="block text-xs font-semibold text-gray-700 mb-1.5"
               >
-                Montant à retirer (FCFA)
+                4. Montant à retirer (FCFA)
               </label>
               <input
                 id="withdraw-amount"
@@ -673,98 +860,11 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
               </div>
             </div>
 
-            {/* Pays */}
-            <div>
-              <label
-                htmlFor="withdraw-country"
-                className="block text-xs font-semibold text-gray-700 mb-1.5"
-              >
-                Pays de réception
-              </label>
-              <div className="relative">
-                <Globe className="w-4 h-4 text-[#5B2E91] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <select
-                  id="withdraw-country"
-                  disabled={hasPendingWithdrawal || submitting}
-                  value={selectedCountry.code}
-                  onChange={(e) => {
-                    const found = WITHDRAWAL_COUNTRIES.find((c) => c.code === e.target.value);
-                    if (found) {
-                      setSelectedCountry(found);
-                      const nextOps = WITHDRAWAL_OPERATORS_BY_COUNTRY[found.code] ?? [];
-                      setOperator(nextOps[0] || '');
-                      if (formError) setFormError(null);
-                    }
-                  }}
-                  className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#F6F5FA] border border-gray-200 text-gray-900 text-sm font-medium focus:outline-none focus:border-[#5B2E91] disabled:opacity-60"
-                >
-                  {WITHDRAWAL_COUNTRIES.map((country) => (
-                    <option key={country.code} value={country.code}>
-                      {country.flag} {country.name} ({country.dialCode})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Opérateur de réception */}
-            <div>
-              <label
-                htmlFor="withdraw-operator"
-                className="block text-xs font-semibold text-gray-700 mb-1.5"
-              >
-                Opérateur de réception
-              </label>
-              <select
-                id="withdraw-operator"
-                disabled={hasPendingWithdrawal || submitting}
-                value={operator}
-                onChange={(e) => {
-                  setOperator(e.target.value);
-                  if (formError) setFormError(null);
-                }}
-                className="w-full min-h-[48px] px-4 rounded-xl bg-[#F6F5FA] border border-gray-200 text-gray-900 text-sm font-medium focus:outline-none focus:border-[#5B2E91] disabled:opacity-60"
-              >
-                {availableOperators.map((op) => (
-                  <option key={op} value={op}>
-                    {op}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Numéro de téléphone pour recevoir l'argent */}
-            <div>
-              <label
-                htmlFor="withdraw-phone"
-                className="block text-xs font-semibold text-gray-700 mb-1.5"
-              >
-                Numéro de téléphone pour recevoir l&apos;argent
-              </label>
-              <div className="flex items-stretch rounded-xl bg-[#F6F5FA] border border-gray-200 focus-within:border-[#5B2E91] overflow-hidden">
-                <div className="px-3 flex items-center gap-1 bg-purple-50 border-r border-gray-200 text-xs font-mono-num font-bold text-[#5B2E91] shrink-0">
-                  <span>{selectedCountry.flag}</span>
-                  <span>{selectedCountry.dialCode}</span>
-                </div>
-                <input
-                  id="withdraw-phone"
-                  type="tel"
-                  inputMode="numeric"
-                  required
-                  disabled={hasPendingWithdrawal || submitting}
-                  value={receivePhone}
-                  onChange={(e) => {
-                    setReceivePhone(e.target.value);
-                    if (formError) setFormError(null);
-                  }}
-                  placeholder="Ex: 90 00 00 00"
-                  className="w-full min-h-[48px] px-3 bg-transparent text-gray-900 placeholder-gray-400 text-sm font-mono-num focus:outline-none disabled:opacity-60"
-                />
-                <div className="pr-3 flex items-center text-gray-400">
-                  <Phone className="w-4 h-4" />
-                </div>
-              </div>
-            </div>
+            {(!selectedCountry || !operator) && !hasPendingWithdrawal && !isDailyLimitReached && (
+              <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                Veuillez sélectionner votre pays et votre moyen de paiement pour activer le retrait.
+              </p>
+            )}
 
             <div
               onClick={() => {
@@ -776,10 +876,16 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
             >
               <button
                 type="submit"
-                disabled={submitting || hasPendingWithdrawal || isDailyLimitReached}
+                disabled={
+                  submitting ||
+                  hasPendingWithdrawal ||
+                  isDailyLimitReached ||
+                  !selectedCountry ||
+                  !operator
+                }
                 className={`w-full min-h-[50px] rounded-xl font-bold text-sm shadow-sm transition-colors ${
-                  isDailyLimitReached
-                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed pointer-events-none'
+                  isDailyLimitReached || !selectedCountry || !operator
+                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
                     : 'bg-[#5B2E91] text-white hover:bg-[#4A227A] disabled:opacity-50 disabled:cursor-not-allowed'
                 }`}
               >
@@ -825,10 +931,13 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
                   ? 'Refusé - Remboursé'
                   : 'En cours';
 
+                const displayMeta = resolveWithdrawalDisplayData(w, profile);
                 const metaParts = [
-                  w.country || '',
-                  w.payment_method || '',
-                  w.phone_number ? formatWithdrawPhoneShort(w.phone_number) : '',
+                  displayMeta.pays !== 'Non précisé' ? `${displayMeta.flag} ${displayMeta.pays}` : '',
+                  displayMeta.methodePaiement !== 'Non précisé' ? displayMeta.methodePaiement : '',
+                  displayMeta.rawReceptionPhone
+                    ? formatWithdrawPhoneShort(displayMeta.rawReceptionPhone)
+                    : '',
                 ].filter(Boolean);
 
                 const lineText = `Retrait ${formatFCFA(w.amount)}${

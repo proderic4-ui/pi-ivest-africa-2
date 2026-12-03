@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   phone_number text,
   country text,
   payment_method text,
+  pays text,
+  methode_paiement text,
+  operateur text,
+  numero_reception text,
+  operator text,
+  withdrawal_method text,
   description text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -96,6 +102,12 @@ ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS receipt_ref text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS title text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS plan_id text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'XOF';
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS pays text;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS methode_paiement text;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS operateur text;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS numero_reception text;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS operator text;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS withdrawal_method text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS saspay_session_id text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS saspay_payment_id text;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS sonarapay_reference text;

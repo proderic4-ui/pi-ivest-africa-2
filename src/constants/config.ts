@@ -43,36 +43,45 @@ export const COUNTRIES: Country[] = [
     dialCode: '+223',
     dialDigits: '223',
   },
+  {
+    code: 'NE',
+    name: 'Niger',
+    flag: '🇳🇪',
+    dialCode: '+227',
+    dialDigits: '227',
+  },
 ];
 
 export const MOBILE_MONEY_NETWORKS: MobileMoneyNetwork[] = [
-  'MTN',
-  'Moov',
+  'TMoney',
+  'Moov Money',
+  'Flooz',
+  'MTN MoMo',
   'Orange Money',
   'Wave',
-  'Yas/TMoney',
+  'Airtel',
 ];
 
 export const WITHDRAWAL_METHODS: MobileMoneyNetwork[] = [
-  'SasPay',
   'TMoney',
+  'Moov Money',
   'Flooz',
+  'Orange Money',
+  'MTN MoMo',
+  'Wave',
+  'Airtel',
 ];
 
 export const WITHDRAWAL_COUNTRIES: Country[] = [...COUNTRIES];
 
 export const WITHDRAWAL_OPERATORS_BY_COUNTRY: Record<string, string[]> = {
-  BJ: ['MTN Bénin', 'Moov Bénin', 'Celtiis'],
-  SN: ['Orange Sénégal', 'Wave Sénégal', 'Free Money', 'Mixx by Yas'],
-  BF: ['Orange Burkina', 'Moov Burkina'],
-  TG: ['Moov Togo', 'T-Money'],
-  CI: [
-    "Orange Côte d'Ivoire",
-    "MTN Côte d'Ivoire",
-    "Wave Côte d'Ivoire",
-    "Moov Côte d'Ivoire",
-  ],
-  ML: ['Orange Mali', 'Moov Mali'],
+  TG: ['TMoney', 'Moov Money', 'Flooz'],
+  BJ: ['MTN MoMo', 'Moov Money', 'Flooz', 'Celtiis'],
+  CI: ['Orange Money', 'MTN MoMo', 'Moov Money', 'Wave'],
+  SN: ['Orange Money', 'Wave', 'Free Money', 'Mixx by Yas'],
+  BF: ['Orange Money', 'Moov Money'],
+  ML: ['Orange Money', 'Moov Money'],
+  NE: ['Airtel', 'Moov Money', 'Zamani'],
 };
 
 export const ALL_PRODUCT_PLANS: VipPlan[] = [
@@ -260,14 +269,68 @@ export function getTodayLocalDate(): string {
   return getLomeDateKey(new Date());
 }
 
-export function formatDisplayPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
-  const matched = COUNTRIES.find((c) => digits.startsWith(c.dialDigits));
+export function normalizeCountryKey(value?: string | null): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+export function findCountryByInput(
+  countryInput?: string | null,
+  phoneInput?: string | null
+): Country | null {
+  const rawCountry = String(countryInput || '').trim();
+  if (rawCountry) {
+    const upper = rawCountry.toUpperCase();
+    const byCode = COUNTRIES.find((c) => c.code === upper);
+    if (byCode) return byCode;
+
+    const norm = normalizeCountryKey(rawCountry);
+    const byName = COUNTRIES.find((c) => normalizeCountryKey(c.name) === norm);
+    if (byName) return byName;
+  }
+
+  const digits = String(phoneInput || '').replace(/\D/g, '');
+  if (digits) {
+    const clean = digits.startsWith('00') ? digits.slice(2) : digits;
+    const byPhone = COUNTRIES.find(
+      (c) => clean.startsWith(c.dialDigits) && clean.length >= c.dialDigits.length + 7
+    );
+    if (byPhone) return byPhone;
+  }
+
+  return null;
+}
+
+export function formatReceptionPhone(country: Country, rawPhone: string): string {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const without00 = digits.startsWith('00') ? digits.slice(2) : digits;
+  const localDigits =
+    without00.startsWith(country.dialDigits) && without00.length >= country.dialDigits.length + 7
+      ? without00.slice(country.dialDigits.length)
+      : without00;
+  return `${country.dialCode} ${localDigits}`;
+}
+
+export function formatDisplayPhone(phone: string, fallbackCountry?: string | null): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const clean = digits.startsWith('00') ? digits.slice(2) : digits;
+  const matched = COUNTRIES.find(
+    (c) => clean.startsWith(c.dialDigits) && clean.length >= c.dialDigits.length + 7
+  );
   if (matched) {
-    const rest = digits.slice(matched.dialDigits.length);
+    const rest = clean.slice(matched.dialDigits.length);
     return `${matched.flag} +${matched.dialDigits} ${rest}`;
   }
-  return `+${digits}`;
+  const fallbackObj = findCountryByInput(fallbackCountry, null);
+  if (fallbackObj) {
+    return `${fallbackObj.flag} ${fallbackObj.dialCode} ${clean}`;
+  }
+  return `+${clean}`;
 }
 
 export function formatShortDate(isoDate: string): string {
@@ -284,8 +347,27 @@ export function formatShortDate(isoDate: string): string {
   }
 }
 
+const LEGACY_KNOWN_OPERATORS = [
+  'MTN Bénin',
+  'Moov Bénin',
+  'Orange Sénégal',
+  'Wave Sénégal',
+  'Orange Burkina',
+  'Moov Burkina',
+  'Moov Togo',
+  'T-Money',
+  "Orange Côte d'Ivoire",
+  "MTN Côte d'Ivoire",
+  "Wave Côte d'Ivoire",
+  "Moov Côte d'Ivoire",
+  'Orange Mali',
+  'Moov Mali',
+];
+
 export function resolveWithdrawalMethod(tx?: {
+  operateur?: string | null;
   operator?: string | null;
+  methode_paiement?: string | null;
   withdrawal_method?: string | null;
   payment_method?: string | null;
   title?: string | null;
@@ -293,12 +375,21 @@ export function resolveWithdrawalMethod(tx?: {
 } | null): string | null {
   if (!tx) return null;
 
-  const direct = [tx.operator, tx.withdrawal_method, tx.payment_method]
+  const direct = [
+    tx.operateur,
+    tx.operator,
+    tx.methode_paiement,
+    tx.withdrawal_method,
+    tx.payment_method,
+  ]
     .map((v) => String(v || '').trim())
     .find(Boolean);
   if (direct) return direct;
 
-  const allKnownOperators = Object.values(WITHDRAWAL_OPERATORS_BY_COUNTRY).flat();
+  const allKnownOperators = [
+    ...Object.values(WITHDRAWAL_OPERATORS_BY_COUNTRY).flat(),
+    ...LEGACY_KNOWN_OPERATORS,
+  ];
   const haystack = `${tx.title || ''} ${tx.description || ''}`;
   for (const op of allKnownOperators) {
     if (haystack.includes(op)) {
@@ -315,4 +406,117 @@ export function resolveWithdrawalMethod(tx?: {
   }
 
   return null;
+}
+
+export interface WithdrawalDisplayData {
+  pays: string;
+  flag: string;
+  operateur: string;
+  methodePaiement: string;
+  methodAndCountry: string;
+  receptionPhone: string;
+  rawReceptionPhone: string;
+}
+
+export function resolveWithdrawalDisplayData(
+  tx?: {
+    pays?: string | null;
+    country?: string | null;
+    operateur?: string | null;
+    operator?: string | null;
+    methode_paiement?: string | null;
+    withdrawal_method?: string | null;
+    payment_method?: string | null;
+    numero_reception?: string | null;
+    phone_number?: string | null;
+    title?: string | null;
+    description?: string | null;
+  } | null,
+  owner?: {
+    country?: string | null;
+    phone?: string | null;
+  } | null
+): WithdrawalDisplayData {
+  const rawPhone = String(tx?.numero_reception || tx?.phone_number || '').trim();
+  const explicitPays = String(tx?.pays || tx?.country || '').trim();
+  const phoneMatchedCountry = findCountryByInput(null, rawPhone);
+  const resolvedCountryObj =
+    findCountryByInput(explicitPays, null) ||
+    phoneMatchedCountry ||
+    findCountryByInput(owner?.country, owner?.phone);
+
+  const pays =
+    explicitPays ||
+    resolvedCountryObj?.name ||
+    String(owner?.country || '').trim() ||
+    'Non précisé';
+
+  const flag = resolvedCountryObj?.flag || '🌍';
+
+  const resolvedOp =
+    String(
+      tx?.operateur ||
+        tx?.operator ||
+        tx?.withdrawal_method ||
+        tx?.methode_paiement ||
+        tx?.payment_method ||
+        resolveWithdrawalMethod(tx) ||
+        ''
+    ).trim() || 'Non précisé';
+
+  const rawMethode =
+    String(
+      tx?.methode_paiement ||
+        tx?.payment_method ||
+        tx?.withdrawal_method ||
+        (resolvedOp !== 'Non précisé' ? resolvedOp : '')
+    ).trim() || 'Non précisé';
+
+  let cleanMethod = rawMethode;
+  if (pays !== 'Non précisé' && cleanMethod !== 'Non précisé') {
+    const escapedPays = pays.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stripped = cleanMethod.replace(new RegExp(`\\s*-?\\s*${escapedPays}$`, 'i'), '').trim();
+    if (stripped) cleanMethod = stripped;
+  }
+
+  const methodAndCountry =
+    cleanMethod !== 'Non précisé' && pays !== 'Non précisé'
+      ? `${cleanMethod} - ${pays}`
+      : cleanMethod !== 'Non précisé'
+      ? cleanMethod
+      : pays !== 'Non précisé'
+      ? `Non précisé - ${pays}`
+      : 'Non précisé';
+
+  let receptionPhone = 'Numéro inconnu';
+  if (rawPhone) {
+    const digits = rawPhone.replace(/\D/g, '');
+    const cleanDigits = digits.startsWith('00') ? digits.slice(2) : digits;
+    if (!cleanDigits) {
+      receptionPhone = rawPhone;
+    } else {
+      const matchedInDigits = COUNTRIES.find(
+        (c) => cleanDigits.startsWith(c.dialDigits) && cleanDigits.length >= c.dialDigits.length + 7
+      );
+      if (matchedInDigits) {
+        receptionPhone = `${matchedInDigits.dialCode} ${cleanDigits.slice(
+          matchedInDigits.dialDigits.length
+        )}`;
+      } else if (resolvedCountryObj) {
+        receptionPhone = `${resolvedCountryObj.dialCode} ${cleanDigits}`;
+      } else {
+        receptionPhone = `+${cleanDigits}`;
+      }
+    }
+  }
+
+  return {
+    pays,
+    flag,
+    operateur: resolvedOp,
+    methodePaiement: cleanMethod,
+    methodAndCountry,
+    receptionPhone,
+    rawReceptionPhone: rawPhone,
+  };
 }

@@ -20,6 +20,7 @@ import {
   formatFCFA,
   formatXOF,
   getTodayLocalDate,
+  resolveWithdrawalDisplayData,
 } from '../constants/config';
 import { supabase } from '../lib/supabase';
 import {
@@ -650,18 +651,19 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   let withdrawalSubnote: string | null = null;
 
                   if (isWithdrawalTx) {
+                    const wMeta = resolveWithdrawalDisplayData(tx, profile);
                     if (tx.status === 'pending') {
                       displayTitle =
                         tx.title ||
                         `Retrait ${formatFCFA(grossAmount)}${
-                          tx.payment_method ? ` - ${tx.payment_method}` : ''
-                        } - En cours`;
+                          wMeta.methodePaiement !== 'Non précisé' ? ` - ${wMeta.methodePaiement}` : ''
+                        }${wMeta.pays !== 'Non précisé' ? ` - ${wMeta.pays}` : ''} - En cours`;
                       statusLabel = 'En cours';
                       statusClass = 'bg-orange-50 border border-orange-300 text-orange-600';
                       withdrawalSubnote = `Retrait ${formatFCFA(grossAmount)}${
-                        tx.country ? ` · ${tx.country}` : ''
-                      }${tx.payment_method ? ` · ${tx.payment_method}` : ''}${
-                        tx.phone_number ? ` · ${tx.phone_number}` : ''
+                        wMeta.pays !== 'Non précisé' ? ` · ${wMeta.flag} ${wMeta.pays}` : ''
+                      }${wMeta.methodePaiement !== 'Non précisé' ? ` · ${wMeta.methodePaiement}` : ''}${
+                        wMeta.rawReceptionPhone ? ` · ${wMeta.receptionPhone}` : ''
                       } · En cours · Net à recevoir : ${formatFCFA(netAmount)}`;
                     } else if (tx.status === 'rejected') {
                       displayTitle = `Retrait ${formatFCFA(grossAmount)} - Refusé - Remboursé`;
@@ -681,6 +683,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     statusLabel = tx.status === 'failed' ? 'Échoué' : 'Refusé';
                     statusClass = 'bg-red-50 text-red-600';
                   }
+
+                  const wHistoryMeta = isWithdrawalTx
+                    ? resolveWithdrawalDisplayData(tx, profile)
+                    : null;
 
                   return (
                     <div
@@ -706,9 +712,17 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                               )}
                             <p className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
                               {formatDateTimeDDMMYYYY(tx.created_at)}
-                              {isWithdrawalTx && tx.country ? ` · ${tx.country}` : ''}
-                              {tx.payment_method ? ` · ${tx.payment_method}` : ''}
-                              {tx.phone_number && isWithdrawalTx ? ` · ${tx.phone_number}` : ''}
+                              {wHistoryMeta && wHistoryMeta.pays !== 'Non précisé'
+                                ? ` · ${wHistoryMeta.flag} ${wHistoryMeta.pays}`
+                                : ''}
+                              {wHistoryMeta && wHistoryMeta.methodePaiement !== 'Non précisé'
+                                ? ` · ${wHistoryMeta.methodePaiement}`
+                                : !isWithdrawalTx && tx.payment_method
+                                ? ` · ${tx.payment_method}`
+                                : ''}
+                              {wHistoryMeta && wHistoryMeta.rawReceptionPhone
+                                ? ` · ${wHistoryMeta.receptionPhone}`
+                                : ''}
                             </p>
                           </div>
                         </div>

@@ -4,10 +4,13 @@ export type MobileMoneyNetwork =
   | 'SasPay'
   | 'TMoney'
   | 'Flooz'
+  | 'Moov Money'
+  | 'MTN MoMo'
   | 'MTN'
   | 'Moov'
   | 'Orange Money'
   | 'Wave'
+  | 'Airtel'
   | 'Yas/TMoney';
 
 export interface Country {
@@ -116,6 +119,10 @@ export interface Transaction {
   payment_method?: string | null;
   operator?: string | null;
   withdrawal_method?: string | null;
+  pays?: string | null;
+  methode_paiement?: string | null;
+  operateur?: string | null;
+  numero_reception?: string | null;
   description?: string | null;
   created_at: string;
 }

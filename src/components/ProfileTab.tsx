@@ -31,16 +31,16 @@ import productHeroBanner from '../assets/images/product_hero_banner_179522167540
 import {
   COUNTRIES,
   DAILY_POINTAGE_REWARD,
-  MOBILE_MONEY_NETWORKS,
   TELEGRAM_SUPPORT_URL,
-  WITHDRAWAL_METHODS,
+  WITHDRAWAL_OPERATORS_BY_COUNTRY,
   formatFCFA,
   formatXOF,
   getTodayLocalDate,
   isUserAdmin,
+  resolveWithdrawalDisplayData,
 } from '../constants/config';
 import { supabase } from '../lib/supabase';
-import { MobileMoneyNetwork, Profile, Transaction } from '../types';
+import { Profile, Transaction } from '../types';
 
 interface ProfileTabProps {
   profile: Profile;
@@ -57,7 +57,7 @@ type AccountHistoryFilter = 'all' | 'withdrawal' | 'deposit';
 
 interface SavedWithdrawAccount {
   countryCode: string;
-  network: MobileMoneyNetwork;
+  network: string;
   phone: string;
 }
 
@@ -114,7 +114,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
   const defaultCountry = COUNTRIES.find((c) => c.name === profile.country) ?? COUNTRIES[3];
   const [savedCountryCode, setSavedCountryCode] = useState(defaultCountry.code);
-  const [savedNetwork, setSavedNetwork] = useState<MobileMoneyNetwork>('Wave');
+  const [savedNetwork, setSavedNetwork] = useState<string>(() => {
+    const ops = WITHDRAWAL_OPERATORS_BY_COUNTRY[defaultCountry.code] ?? [];
+    return ops[0] || '';
+  });
   const [savedPhone, setSavedPhone] = useState('');
   const [savedAccountPreview, setSavedAccountPreview] = useState<SavedWithdrawAccount | null>(null);
 
@@ -123,16 +126,22 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       const raw = localStorage.getItem(`pi_withdraw_account_${profile.id}`);
       if (!raw) return;
       const parsed = JSON.parse(raw) as SavedWithdrawAccount;
+      const targetCode = parsed.countryCode || defaultCountry.code;
+      const validOps = WITHDRAWAL_OPERATORS_BY_COUNTRY[targetCode] ?? [];
       if (parsed.countryCode) setSavedCountryCode(parsed.countryCode);
-      if (parsed.network && MOBILE_MONEY_NETWORKS.includes(parsed.network)) {
+      if (parsed.network && validOps.includes(parsed.network)) {
         setSavedNetwork(parsed.network);
+      } else if (validOps.length > 0) {
+        setSavedNetwork(validOps[0]);
       }
       if (parsed.phone) setSavedPhone(parsed.phone);
-      if (parsed.phone && parsed.network) setSavedAccountPreview(parsed);
+      if (parsed.phone && parsed.network && !/saspay/i.test(parsed.network)) {
+        setSavedAccountPreview(parsed);
+      }
     } catch {
       // Ignore invalid local storage state
     }
-  }, [profile.id]);
+  }, [profile.id, defaultCountry.code]);
 
   const isAdmin = isUserAdmin(profile);
   const today = getTodayLocalDate();
@@ -1007,18 +1016,19 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                   let withdrawalSubnote: string | null = null;
 
                   if (isWithdrawalTx) {
+                    const wMeta = resolveWithdrawalDisplayData(tx, profile);
                     if (tx.status === 'pending') {
                       displayTitle =
                         tx.title ||
                         `Retrait ${formatFCFA(grossAmount)}${
-                          tx.payment_method ? ` - ${tx.payment_method}` : ''
-                        } - En cours`;
+                          wMeta.methodePaiement !== 'Non précisé' ? ` - ${wMeta.methodePaiement}` : ''
+                        }${wMeta.pays !== 'Non précisé' ? ` - ${wMeta.pays}` : ''} - En cours`;
                       statusLabel = 'En cours';
                       statusClass = 'bg-orange-50 border border-orange-300 text-orange-600';
                       withdrawalSubnote = `Retrait ${formatFCFA(grossAmount)}${
-                        tx.country ? ` · ${tx.country}` : ''
-                      }${tx.payment_method ? ` · ${tx.payment_method}` : ''}${
-                        tx.phone_number ? ` · ${tx.phone_number}` : ''
+                        wMeta.pays !== 'Non précisé' ? ` · ${wMeta.flag} ${wMeta.pays}` : ''
+                      }${wMeta.methodePaiement !== 'Non précisé' ? ` · ${wMeta.methodePaiement}` : ''}${
+                        wMeta.rawReceptionPhone ? ` · ${wMeta.receptionPhone}` : ''
                       } · En cours · Net à recevoir : ${formatFCFA(netAmount)}`;
                     } else if (tx.status === 'rejected') {
                       displayTitle = `Retrait ${formatFCFA(grossAmount)} - Refusé - Remboursé`;
@@ -1038,6 +1048,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                     statusLabel = tx.status === 'failed' ? 'Échoué' : 'Refusé';
                     statusClass = 'bg-red-50 text-red-600';
                   }
+
+                  const wHistoryMeta = isWithdrawalTx
+                    ? resolveWithdrawalDisplayData(tx, profile)
+                    : null;
 
                   return (
                     <div
@@ -1063,9 +1077,17 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                               )}
                             <p className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
                               {formatDateTimeDDMMYYYY(tx.created_at)}
-                              {isWithdrawalTx && tx.country ? ` · ${tx.country}` : ''}
-                              {tx.payment_method ? ` · ${tx.payment_method}` : ''}
-                              {tx.phone_number && isWithdrawalTx ? ` · ${tx.phone_number}` : ''}
+                              {wHistoryMeta && wHistoryMeta.pays !== 'Non précisé'
+                                ? ` · ${wHistoryMeta.flag} ${wHistoryMeta.pays}`
+                                : ''}
+                              {wHistoryMeta && wHistoryMeta.methodePaiement !== 'Non précisé'
+                                ? ` · ${wHistoryMeta.methodePaiement}`
+                                : !isWithdrawalTx && tx.payment_method
+                                ? ` · ${tx.payment_method}`
+                                : ''}
+                              {wHistoryMeta && wHistoryMeta.rawReceptionPhone
+                                ? ` · ${wHistoryMeta.receptionPhone}`
+                                : ''}
                             </p>
                           </div>
                         </div>
@@ -1145,7 +1167,12 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                   <select
                     id="saved-withdraw-country"
                     value={savedCountryCode}
-                    onChange={(e) => setSavedCountryCode(e.target.value)}
+                    onChange={(e) => {
+                      const nextCode = e.target.value;
+                      setSavedCountryCode(nextCode);
+                      const nextOps = WITHDRAWAL_OPERATORS_BY_COUNTRY[nextCode] ?? [];
+                      setSavedNetwork(nextOps[0] || '');
+                    }}
                     className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[#F8F7FC] border border-gray-200 text-xs font-medium text-gray-900 focus:outline-none focus:border-[#5B2E91]"
                   >
                     {COUNTRIES.map((country) => (
@@ -1169,16 +1196,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                   <select
                     id="saved-withdraw-network"
                     value={savedNetwork}
-                    onChange={(e) => setSavedNetwork(e.target.value as MobileMoneyNetwork)}
+                    onChange={(e) => setSavedNetwork(e.target.value)}
                     className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[#F8F7FC] border border-gray-200 text-xs font-medium text-gray-900 focus:outline-none focus:border-[#5B2E91]"
                   >
-                    {Array.from(new Set([...WITHDRAWAL_METHODS, ...MOBILE_MONEY_NETWORKS])).map(
-                      (net) => (
-                        <option key={net} value={net}>
-                          {net}
-                        </option>
-                      )
-                    )}
+                    {(WITHDRAWAL_OPERATORS_BY_COUNTRY[savedCountryCode] ?? []).map((net) => (
+                      <option key={net} value={net}>
+                        {net}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

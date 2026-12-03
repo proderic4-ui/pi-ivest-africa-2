@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowUpRight, History, RefreshCw } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { formatXOF } from '../constants/config';
+import { formatXOF, resolveWithdrawalDisplayData } from '../constants/config';
 import { ProfileTab } from '../components/ProfileTab';
 
 function formatDateTimeFR(isoDate) {
@@ -169,12 +169,19 @@ export function WithdrawalHistoryList({
                       <p className="text-xs font-bold text-gray-900 truncate">
                         Retrait Mobile Money
                       </p>
-                      <p className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
-                        {formatDateTimeFR(tx.created_at)}
-                        {tx.country ? ` · ${tx.country}` : ''}
-                        {tx.payment_method ? ` · ${tx.payment_method}` : ''}
-                        {tx.phone_number ? ` · ${tx.phone_number}` : ''}
-                      </p>
+                      {(() => {
+                        const wMeta = resolveWithdrawalDisplayData(tx);
+                        return (
+                          <p className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
+                            {formatDateTimeFR(tx.created_at)}
+                            {wMeta.pays !== 'Non précisé' ? ` · ${wMeta.flag} ${wMeta.pays}` : ''}
+                            {wMeta.methodePaiement !== 'Non précisé'
+                              ? ` · ${wMeta.methodePaiement}`
+                              : ''}
+                            {wMeta.rawReceptionPhone ? ` · ${wMeta.receptionPhone}` : ''}
+                          </p>
+                        );
+                      })()}
                     </div>
                   </div>
 

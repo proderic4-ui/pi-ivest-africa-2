@@ -133,17 +133,36 @@ export default async function handler(req, res) {
 
     const body = await readJsonBody(req);
     const grossAmount = Math.floor(Number(body.amount));
-    const method = String(
-      body.operator ?? body.withdrawal_method ?? body.payment_method ?? body.method ?? ''
+    const pays = String(body.pays || body.country || '').trim();
+    const operateur = String(
+      body.operateur ??
+        body.operator ??
+        body.withdrawal_method ??
+        body.methode_paiement ??
+        body.payment_method ??
+        body.method ??
+        ''
     ).trim();
-    const cleanDigits = String(body.phone || '').replace(/\D/g, '');
-    const country = String(body.country || 'Togo').trim() || 'Togo';
+    const methodePaiement =
+      String(body.methode_paiement ?? body.payment_method ?? body.withdrawal_method ?? operateur).trim() ||
+      operateur;
+    const rawReception = String(body.numero_reception || body.phone || '').trim();
+    const cleanDigits = rawReception.replace(/\D/g, '');
 
-    if (!method) {
+    if (!pays) {
+      res.status(400).json({
+        success: false,
+        code: 'missing_country',
+        error: 'Veuillez sélectionner votre pays de réception.',
+      });
+      return;
+    }
+
+    if (!operateur) {
       res.status(400).json({
         success: false,
         code: 'missing_operator',
-        error: 'Veuillez sélectionner un opérateur de réception.',
+        error: 'Veuillez sélectionner un moyen de paiement.',
       });
       return;
     }
@@ -166,6 +185,30 @@ export default async function handler(req, res) {
       return;
     }
 
+    const dialCodeByPays = {
+      togo: '+228',
+      benin: '+229',
+      bénin: '+229',
+      "côte d'ivoire": '+225',
+      "cote d'ivoire": '+225',
+      sénégal: '+221',
+      senegal: '+221',
+      'burkina faso': '+226',
+      mali: '+223',
+      niger: '+227',
+    };
+    const matchedDial = dialCodeByPays[pays.toLowerCase()] || '';
+    const dialDigits = matchedDial.replace(/\D/g, '');
+    let formattedReception = rawReception.startsWith('+') ? rawReception : `+${cleanDigits}`;
+    if (matchedDial) {
+      const without00 = cleanDigits.startsWith('00') ? cleanDigits.slice(2) : cleanDigits;
+      const localDigits =
+        without00.startsWith(dialDigits) && without00.length >= dialDigits.length + 7
+          ? without00.slice(dialDigits.length)
+          : without00;
+      formattedReception = `${matchedDial} ${localDigits}`;
+    }
+
     const result = await withUserLock(userId, async () => {
       // 1. Vérification autoritaire côté serveur de la limite de 2 retraits/jour (heure de Lomé)
       const dailyState = await fetchTodayLomeWithdrawals(dbClient, userId);
@@ -185,16 +228,32 @@ export default async function handler(req, res) {
 
       // 2. Exécuter le RPC atomique Supabase s'il est disponible (verrou FOR UPDATE côté Postgres)
       if (auth.userClient) {
-        const { data: rpcData, error: rpcError } = await auth.userClient.rpc(
-          'request_manual_withdrawal',
-          {
-            p_amount: grossAmount,
-            p_method: method,
-            p_phone: cleanDigits,
-            p_country: country,
-          }
-        );
+        let rpcRes = await auth.userClient.rpc('request_manual_withdrawal', {
+          p_amount: grossAmount,
+          p_method: methodePaiement,
+          p_phone: cleanDigits,
+          p_country: pays,
+          p_operateur: operateur,
+          p_methode_paiement: methodePaiement,
+          p_numero_reception: formattedReception,
+        });
 
+        // Repli si seule l'ancienne signature à 4 arguments est encore déployée en base
+        if (
+          rpcRes.error &&
+          (rpcRes.error.code === '42883' ||
+            rpcRes.error.code === 'PGRST202' ||
+            rpcRes.error.message.toLowerCase().includes('could not find the function'))
+        ) {
+          rpcRes = await auth.userClient.rpc('request_manual_withdrawal', {
+            p_amount: grossAmount,
+            p_method: methodePaiement,
+            p_phone: cleanDigits,
+            p_country: pays,
+          });
+        }
+
+        const { data: rpcData, error: rpcError } = rpcRes;
         const rpcErrMsg = String(rpcError?.message || rpcData?.error || '');
         const rpcNeedsFallback =
           (rpcError &&
@@ -232,15 +291,38 @@ export default async function handler(req, res) {
           const expectedFee = Math.round(grossAmount * WITHDRAWAL_FEE_RATE);
           const expectedNet = Math.max(0, grossAmount - expectedFee);
           let finalTx = rpcData.transaction;
-          if (finalTx && finalTx.id && Number(finalTx.net_amount) !== expectedNet) {
-            const patchedDesc = `Retrait ${formatFcfaInt(grossAmount)} FCFA - ${method} - +${cleanDigits} - En cours (Net à recevoir : ${formatFcfaInt(expectedNet)} FCFA)`;
-            const { data: patchedRow } = await dbClient
-              .from('transactions')
-              .update({ net_amount: expectedNet, description: patchedDesc })
-              .eq('id', finalTx.id)
-              .select('*')
-              .maybeSingle();
-            finalTx = patchedRow || { ...finalTx, net_amount: expectedNet, description: patchedDesc };
+          if (finalTx && finalTx.id) {
+            const patchPayload = {
+              net_amount: expectedNet,
+              pays,
+              methode_paiement: methodePaiement,
+              operateur,
+              numero_reception: formattedReception,
+              country: pays,
+              payment_method: methodePaiement,
+              phone_number: formattedReception,
+              operator: operateur,
+              withdrawal_method: methodePaiement,
+              description: `Retrait ${formatFcfaInt(grossAmount)} FCFA - ${methodePaiement} (${pays}) - ${formattedReception} - En cours (Net à recevoir : ${formatFcfaInt(expectedNet)} FCFA)`,
+            };
+            for (let attempt = 0; attempt < 8; attempt++) {
+              const { data: patchedRow, error: patchErr } = await dbClient
+                .from('transactions')
+                .update(patchPayload)
+                .eq('id', finalTx.id)
+                .select('*')
+                .maybeSingle();
+              if (!patchErr) {
+                if (patchedRow) finalTx = patchedRow;
+                break;
+              }
+              const colMatch = patchErr.message.match(/Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i);
+              if (colMatch?.[1] && colMatch[1] in patchPayload) {
+                delete patchPayload[colMatch[1]];
+                continue;
+              }
+              break;
+            }
           }
 
           return {
@@ -336,16 +418,22 @@ export default async function handler(req, res) {
         status: 'pending',
         amount: grossAmount,
         net_amount: netAmount,
-        phone_number: `+${cleanDigits}`,
-        country,
-        payment_method: method,
-        title: `Retrait ${formatFcfaInt(grossAmount)} FCFA - ${method} - En cours`,
-        description: `Retrait ${formatFcfaInt(grossAmount)} FCFA - ${method} - +${cleanDigits} - En cours`,
+        pays,
+        methode_paiement: methodePaiement,
+        operateur,
+        numero_reception: formattedReception,
+        phone_number: formattedReception,
+        country: pays,
+        payment_method: methodePaiement,
+        operator: operateur,
+        withdrawal_method: methodePaiement,
+        title: `Retrait ${formatFcfaInt(grossAmount)} FCFA - ${methodePaiement} - ${pays} - En cours`,
+        description: `Retrait ${formatFcfaInt(grossAmount)} FCFA - ${methodePaiement} (${pays}) - ${formattedReception} - En cours`,
       };
 
       let insertedTx = null;
       let insertErr = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 10; attempt++) {
         const resInsert = await dbClient.from('transactions').insert(txPayload).select('*').maybeSingle();
         if (!resInsert.error) {
           insertedTx = resInsert.data;

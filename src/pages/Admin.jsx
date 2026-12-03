@@ -51,12 +51,12 @@ import {
 import {
   ADMIN_PHONE_NUMBERS,
   ALL_PRODUCT_PLANS,
-  COUNTRIES,
   WITHDRAWAL_FEE_RATE,
+  findCountryByInput,
   formatDisplayPhone,
   formatFCFA,
   formatXOF,
-  resolveWithdrawalMethod,
+  resolveWithdrawalDisplayData,
 } from '../constants/config';
 
 const ADMIN_VIP_OPTIONS = ALL_PRODUCT_PLANS.map((plan, index) => ({
@@ -710,9 +710,9 @@ export default function Admin({
         owner?.full_name ||
         owner?.name ||
         (owner?.phone ? formatDisplayPhone(owner.phone) : first.phone_number || 'Utilisateur');
-      const methodLabel = resolveWithdrawalMethod(first) || 'Non précisé';
+      const wDisplay = resolveWithdrawalDisplayData(first, owner);
       notifySuccess(
-        `Nouveau retrait : ${who} - ${formatFCFA(first.amount)} (${methodLabel})`
+        `Nouveau retrait : ${who} - ${formatFCFA(first.amount)} (${wDisplay.flag} ${wDisplay.methodAndCountry})`
       );
     }
   }, [isAdminAuthorized, loading, pendingWithdrawals, usersById, notifySuccess]);
@@ -742,21 +742,22 @@ export default function Admin({
 
   // Copier le numéro Mobile Money du destinataire en 1 clic
   const handleCopyRecipientPhone = async (withdrawal) => {
-    const raw = String(withdrawal.phone_number || '').trim();
-    if (!raw) {
+    const owner = usersById[withdrawal.user_id];
+    const wDisplay = resolveWithdrawalDisplayData(withdrawal, owner);
+    if (!wDisplay.rawReceptionPhone) {
       notifyError('Aucun numéro disponible à copier.');
       return;
     }
-    const normalized = raw.startsWith('+') ? raw : `+${raw.replace(/\D/g, '')}`;
+    const normalized = wDisplay.receptionPhone.replace(/\s+/g, '');
     try {
       await navigator.clipboard.writeText(normalized);
       setCopiedWithdrawalId(withdrawal.id);
-      notifySuccess(`Numéro copié : ${normalized}`);
+      notifySuccess(`Numéro copié : ${wDisplay.receptionPhone}`);
       setTimeout(() => {
         setCopiedWithdrawalId((curr) => (curr === withdrawal.id ? null : curr));
       }, 2000);
     } catch {
-      notifySuccess(`Numéro à payer : ${normalized}`);
+      notifySuccess(`Numéro à payer : ${wDisplay.receptionPhone}`);
     }
   };
 
@@ -1316,13 +1317,14 @@ export default function Admin({
                     <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                       {pendingWithdrawals.map((w) => {
                         const owner = usersById[w.user_id];
+                        const wDisplay = resolveWithdrawalDisplayData(w, owner);
                         const userNameOrPhone =
                           owner?.full_name ||
                           owner?.name ||
                           (owner?.phone
-                            ? formatDisplayPhone(owner.phone)
-                            : w.phone_number
-                            ? formatDisplayPhone(w.phone_number)
+                            ? formatDisplayPhone(owner.phone, owner.country)
+                            : wDisplay.rawReceptionPhone
+                            ? `${wDisplay.flag} ${wDisplay.receptionPhone}`
                             : 'Utilisateur');
                         return (
                           <button
@@ -1340,7 +1342,7 @@ export default function Admin({
                               </span>
                             </div>
                             <p className="text-xs font-bold text-[#5B2E91]">
-                              {formatFCFA(w.amount)} · {resolveWithdrawalMethod(w) || 'Non précisé'} ·{' '}
+                              {formatFCFA(w.amount)} · {wDisplay.flag} {wDisplay.methodAndCountry} ·{' '}
                               <span className="font-normal text-slate-500">
                                 {formatRelativeTimeFR(w.created_at)}
                               </span>
@@ -1809,7 +1811,11 @@ export default function Admin({
                             </span>
                           </div>
                           <p className="text-xs text-slate-500 mt-1">
-                            {u.country || 'Zone XOF'} · Inscrit le {formatDateTimeFR(u.created_at)}
+                            {(() => {
+                              const uCountry = findCountryByInput(u.country, u.phone);
+                              const flagPrefix = uCountry?.flag ? `${uCountry.flag} ` : '';
+                              return `${flagPrefix}${u.country || uCountry?.name || 'Zone XOF'}`;
+                            })()} · Inscrit le {formatDateTimeFR(u.created_at)}
                           </p>
                         </div>
 
@@ -1964,7 +1970,8 @@ export default function Admin({
                 </h1>
                 <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                   Vérifiez les informations du client, envoyez le paiement via{' '}
-                  <strong>SasPay / TMoney / Flooz</strong> puis cliquez sur{' '}
+                  <strong>Mobile Money (TMoney / Moov Money / Flooz / Orange Money / MTN MoMo / Wave)</strong>{' '}
+                  puis cliquez sur{' '}
                   <strong>&laquo; Valider le retrait - Marquer comme Reçu &raquo;</strong> ou{' '}
                   <strong>&laquo; Refuser &raquo;</strong> (remboursement automatique).
                 </p>
@@ -2030,18 +2037,16 @@ export default function Admin({
                   const owner = usersById[w.user_id];
                   const isCopied = copiedWithdrawalId === w.id;
                   const isHighlighted = highlightedWithdrawalId === w.id;
+                  const wDisplay = resolveWithdrawalDisplayData(w, owner);
                   const ownerName =
                     owner?.full_name ||
                     owner?.name ||
-                    `Membre ${owner?.country || w.country || 'Pi Invest'}`;
+                    `Membre ${wDisplay.pays !== 'Non précisé' ? wDisplay.pays : 'Pi Invest'}`;
                   const ownerPhone = owner?.phone
-                    ? formatDisplayPhone(owner.phone)
-                    : w.phone_number
-                    ? formatDisplayPhone(w.phone_number)
+                    ? formatDisplayPhone(owner.phone, owner.country || wDisplay.pays)
+                    : wDisplay.rawReceptionPhone
+                    ? `${wDisplay.flag} ${wDisplay.receptionPhone}`
                     : 'Inconnu';
-
-                  const methodLabel = resolveWithdrawalMethod(w);
-                  const countryLabel = w.country || owner?.country || '';
 
                   return (
                     <article
@@ -2053,22 +2058,28 @@ export default function Admin({
                           : 'border-slate-100'
                       }`}
                     >
-                      {/* En-tête : Utilisateur, Méthode, Date/heure, Badge statut */}
+                      {/* En-tête : Pays, Opérateur choisi, Utilisateur, Méthode, Date/heure, Badge statut */}
                       <div className="flex items-start justify-between gap-2 flex-wrap">
-                        <div>
-                          <p className="text-sm font-extrabold text-slate-900">
-                            {ownerName}
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-purple-50 border border-purple-200 text-[11px] font-bold text-[#5B2E91]">
+                              <span>{wDisplay.flag}</span>
+                              <span>Pays : {wDisplay.pays}</span>
+                            </span>
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                              Opérateur choisi : {wDisplay.operateur}
+                            </span>
+                          </div>
+                          <p className="text-sm font-extrabold text-slate-900 pt-0.5">
+                            {wDisplay.flag} {ownerName}
                           </p>
-                          <p className="text-xs font-mono-num font-semibold text-slate-600 mt-0.5">
+                          <p className="text-xs font-mono-num font-semibold text-slate-600">
                             Tél. compte : {ownerPhone}
                           </p>
-                          <p className="text-xs font-bold text-[#5B2E91] mt-1">
-                            Méthode :{' '}
-                            {methodLabel
-                              ? `${methodLabel}${countryLabel ? ` · ${countryLabel}` : ''}`
-                              : 'Non précisé'}
+                          <p className="text-xs font-bold text-[#5B2E91]">
+                            Méthode : {wDisplay.methodAndCountry}
                           </p>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
+                          <p className="text-[11px] text-slate-500">
                             Demandé le {formatDateTimeFR(w.created_at)}
                             {receiptCode ? ` · Réf : ${receiptCode}` : ''}
                           </p>
@@ -2097,14 +2108,16 @@ export default function Admin({
                       <div className="rounded-2xl bg-[#f4f3f8] border border-purple-100/80 p-3.5 flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                            Numéro de réception ({methodLabel || 'Non précisé'})
+                            NUMÉRO DE RÉCEPTION ({wDisplay.operateur})
                           </p>
                           <p className="text-base sm:text-lg font-extrabold font-mono-num text-slate-900 mt-0.5 truncate">
-                            {w.phone_number ? formatDisplayPhone(w.phone_number) : 'Numéro inconnu'}
+                            {wDisplay.rawReceptionPhone
+                              ? `${wDisplay.flag} ${wDisplay.receptionPhone}`
+                              : 'Numéro inconnu'}
                           </p>
                         </div>
 
-                        {w.phone_number && (
+                        {wDisplay.rawReceptionPhone && (
                           <button
                             type="button"
                             onClick={() => handleCopyRecipientPhone(w)}
