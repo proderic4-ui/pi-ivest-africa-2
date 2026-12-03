@@ -120,7 +120,11 @@ export function resolveSasPayConfig() {
 export function getSupabaseClients(accessToken) {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const serviceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    ''
+  ).trim();
 
   const userClient =
     url && anonKey && accessToken
@@ -452,7 +456,8 @@ export async function completeSasPayTransactionOnce({
   }
 
   if (existingTx) {
-    if (existingTx.status === 'completed' || existingTx.status === 'paid') {
+    const curStatus = String(existingTx.status || '').toLowerCase();
+    if (curStatus === 'completed' || curStatus === 'paid' || curStatus === 'validé' || curStatus === 'valide') {
       return {
         alreadyCompleted: true,
         transactionId: existingTx.id,
@@ -461,20 +466,52 @@ export async function completeSasPayTransactionOnce({
     }
 
     const finalCreditAmount = Number(existingTx.amount || amountNumeric || 0);
-    const { data: updatedRow, error: updateErr } = await dbClient
-      .from('transactions')
-      .update({
-        status: 'completed',
-        net_amount: finalCreditAmount > 0 ? finalCreditAmount : existingTx.net_amount,
-        saspay_payment_id: paymentId || existingTx.saspay_payment_id || null,
-        receipt_ref: paymentId || sessionId || existingTx.receipt_ref || null,
-      })
-      .eq('id', existingTx.id)
-      .eq('status', 'pending')
-      .select()
-      .maybeSingle();
 
-    if (updateErr) throw updateErr;
+    // 1. Tenter la fonction SQL atomique credit_deposit_atomic (verrou FOR UPDATE + ajout atomique)
+    const { data: rpcData, error: rpcErr } = await dbClient.rpc('credit_deposit_atomic', {
+      p_transaction_id: existingTx.id,
+      p_new_status: 'validé',
+      p_external_payment_id: paymentId || null,
+      p_fallback_amount: finalCreditAmount,
+    });
+
+    if (!rpcErr && rpcData && typeof rpcData === 'object') {
+      return {
+        alreadyCompleted: Boolean(rpcData.already_processed),
+        transactionId: existingTx.id,
+        creditedAmount: Number(rpcData.credited_amount || 0),
+      };
+    }
+
+    // 2. Repli atomique si la fonction RPC SQL n'est pas encore déployée
+    let updatedRow = null;
+    for (const targetStatus of ['validé', 'completed']) {
+      const updRes = await dbClient
+        .from('transactions')
+        .update({
+          status: targetStatus,
+          net_amount: finalCreditAmount > 0 ? finalCreditAmount : existingTx.net_amount,
+          saspay_payment_id: paymentId || existingTx.saspay_payment_id || null,
+          receipt_ref: existingTx.receipt_ref || paymentId || sessionId || null,
+        })
+        .eq('id', existingTx.id)
+        .in('status', ['pending', 'en_attente'])
+        .select('*')
+        .maybeSingle();
+
+      if (!updRes.error) {
+        updatedRow = updRes.data;
+        break;
+      }
+      if (
+        targetStatus === 'validé' &&
+        (updRes.error.code === '23514' || /transactions_status_check/i.test(updRes.error.message || ''))
+      ) {
+        continue;
+      }
+      throw updRes.error;
+    }
+
     if (!updatedRow) {
       return {
         alreadyCompleted: true,
@@ -511,7 +548,7 @@ export async function completeSasPayTransactionOnce({
       currency,
       saspay_session_id: sessionId || null,
       saspay_payment_id: paymentId || null,
-      status: 'completed',
+      status: 'validé',
       receipt_ref: paymentId || sessionId || null,
       description: 'Recharge Mobile Money via SasPay',
     })
@@ -521,6 +558,35 @@ export async function completeSasPayTransactionOnce({
   if (insertErr) {
     if (insertErr.code === '23505') {
       return { alreadyCompleted: true, transactionId: null, creditedAmount: 0 };
+    }
+    if (insertErr.code === '23514' || /transactions_status_check/i.test(insertErr.message || '')) {
+      const { data: retryRow, error: retryErr } = await dbClient
+        .from('transactions')
+        .insert({
+          user_id: userId,
+          plan_id: planId,
+          type: 'recharge',
+          title: 'Recharge SasPay',
+          amount: amountNumeric,
+          net_amount: amountNumeric,
+          currency,
+          saspay_session_id: sessionId || null,
+          saspay_payment_id: paymentId || null,
+          status: 'completed',
+          receipt_ref: paymentId || sessionId || null,
+          description: 'Recharge Mobile Money via SasPay',
+        })
+        .select()
+        .maybeSingle();
+      if (retryErr) throw retryErr;
+      if (retryRow) {
+        await creditUserWallet(dbClient, userId, amountNumeric);
+      }
+      return {
+        alreadyCompleted: false,
+        transactionId: retryRow?.id || null,
+        creditedAmount: amountNumeric,
+      };
     }
     throw insertErr;
   }
@@ -536,10 +602,13 @@ export async function completeSasPayTransactionOnce({
   };
 }
 
-async function creditUserWallet(dbClient, userId, amount) {
+export async function creditUserWallet(dbClient, userId, amount) {
+  const numericAmount = Number(amount || 0);
+  if (!userId || !Number.isFinite(numericAmount) || numericAmount <= 0) return;
+
   const { data: profile, error: readErr } = await dbClient
     .from('profiles')
-    .select('id, wallet_balance')
+    .select('*')
     .eq('id', userId)
     .maybeSingle();
 
@@ -547,10 +616,19 @@ async function creditUserWallet(dbClient, userId, amount) {
     throw readErr || new Error('Profil utilisateur introuvable lors du crédit.');
   }
 
-  const nextBalance = Number(profile.wallet_balance || 0) + Number(amount);
+  const currentBalance = Number(profile.wallet_balance ?? profile.balance ?? profile.solde ?? 0);
+  const nextBalance = currentBalance + numericAmount;
+  const updatePayload = { wallet_balance: nextBalance };
+  if (Object.prototype.hasOwnProperty.call(profile, 'balance')) {
+    updatePayload.balance = Number(profile.balance || 0) + numericAmount;
+  }
+  if (Object.prototype.hasOwnProperty.call(profile, 'solde')) {
+    updatePayload.solde = Number(profile.solde || 0) + numericAmount;
+  }
+
   const { error: updErr } = await dbClient
     .from('profiles')
-    .update({ wallet_balance: nextBalance })
+    .update(updatePayload)
     .eq('id', userId);
 
   if (updErr) throw updErr;

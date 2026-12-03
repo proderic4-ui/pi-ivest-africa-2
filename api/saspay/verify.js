@@ -72,7 +72,14 @@ export default async function handler(req, res) {
     }
 
     // Si déjà finalisée en base (ex. via webhook), renvoyer immédiatement le statut payé
-    if (ownTx && (ownTx.status === 'completed' || ownTx.status === 'paid')) {
+    const ownStatusLower = String(ownTx?.status || '').toLowerCase();
+    if (
+      ownTx &&
+      (ownStatusLower === 'completed' ||
+        ownStatusLower === 'paid' ||
+        ownStatusLower === 'validé' ||
+        ownStatusLower === 'valide')
+    ) {
       res.status(200).json({
         status: 'paid',
         saspay_status: 'SUCCESS',

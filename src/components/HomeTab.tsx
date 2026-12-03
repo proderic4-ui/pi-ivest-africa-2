@@ -674,11 +674,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       statusClass = 'bg-emerald-100 border border-emerald-300 text-[#15803D]';
                       withdrawalSubnote = `Montant net payé : ${formatFCFA(netAmount)} sur votre compte`;
                     }
-                  } else if (tx.status === 'pending') {
+                  } else if (tx.status === 'pending' || tx.status === 'en_attente') {
                     statusLabel = 'En cours';
                     statusClass = 'bg-orange-50 border border-orange-200 text-orange-600';
-                  } else if (tx.status === 'rejected') {
-                    statusLabel = 'Refusé';
+                  } else if (tx.status === 'rejected' || tx.status === 'failed') {
+                    statusLabel = tx.status === 'failed' ? 'Échoué' : 'Refusé';
                     statusClass = 'bg-red-50 text-red-600';
                   }
 

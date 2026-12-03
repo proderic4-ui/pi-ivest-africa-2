@@ -137,9 +137,9 @@ export default async function handler(req, res) {
 
     const body = await readJsonBody(req);
     const rawAmount = Number(String(body.amount ?? '').replace(/\s+/g, '').replace(',', '.'));
-    if (!Number.isFinite(rawAmount) || rawAmount < 2000) {
+    if (!Number.isFinite(rawAmount) || rawAmount < 100) {
       res.status(400).json({
-        error: 'Montant invalide (minimum 2 000 FCFA).',
+        error: 'Montant invalide (minimum 100 FCFA).',
         code: 'invalid_amount',
       });
       return;
@@ -321,22 +321,32 @@ export default async function handler(req, res) {
     const externalPaymentId = String(
       data.id || data.paymentId || data.payment_id || data.transactionId || data.transaction_id || ''
     ).trim();
+    const externalReference = String(data.reference || '').trim();
 
-    if (externalPaymentId) {
-      const updateFields = { sonarapay_payment_id: externalPaymentId };
-      if (!isValidUuid(createdTx.receipt_ref || '')) {
-        updateFields.description = `Recharge SonaraPay (${operatorId}) - Réf ${idempotencyKey} · ID ${externalPaymentId}`;
+    if (externalPaymentId || (externalReference && externalReference !== idempotencyKey)) {
+      const updateFields = {
+        description: `Recharge SonaraPay (${operatorId}) - Réf ${idempotencyKey}${
+          externalPaymentId ? ` · ID ${externalPaymentId}` : ''
+        }`,
+      };
+      if (externalPaymentId) {
+        updateFields.sonarapay_payment_id = externalPaymentId;
       }
+      if (externalReference && externalReference !== idempotencyKey) {
+        updateFields.sonarapay_reference = externalReference;
+      }
+
       const { error: updErr } = await dbClient
         .from('transactions')
         .update(updateFields)
         .eq('id', createdTx.id);
-      if (updErr && /Could not find the 'sonarapay_payment_id'/i.test(updErr.message)) {
+
+      if (updErr && /Could not find the '(sonarapay_payment_id|sonarapay_reference)'/i.test(updErr.message)) {
+        // Ne jamais écraser receipt_ref (qui garde idempotencyKey); sauvegarder l'ID dans description
         await dbClient
           .from('transactions')
           .update({
-            receipt_ref: externalPaymentId,
-            description: `Recharge SonaraPay (${operatorId}) - Réf ${idempotencyKey} · ID ${externalPaymentId}`,
+            description: updateFields.description,
           })
           .eq('id', createdTx.id);
       }

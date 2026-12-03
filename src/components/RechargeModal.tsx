@@ -429,7 +429,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
           }
 
           const nextStatus = String(txRow?.status || 'en_attente').toLowerCase();
-          if (nextStatus === 'validé' || nextStatus === 'completed' || nextStatus === 'paid') {
+          if (['validé', 'valide', 'completed', 'paid', 'approved'].includes(nextStatus)) {
             clearPolling();
             const finalAmt = Number(txRow?.amount || amount || 0);
             setPaidAmount(finalAmt);
@@ -438,7 +438,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
               await onRefreshData();
             }
             onNotify('success', 'Recharge réussie ! Votre solde a été crédité.');
-          } else if (nextStatus === 'failed' || nextStatus === 'rejected') {
+          } else if (['failed', 'rejected', 'cancelled', 'expired'].includes(nextStatus)) {
             clearPolling();
             setStep('failed');
             onNotify('error', 'Paiement annulé / expiré, réessayez');
@@ -471,7 +471,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
         }
 
         const nextStatus = String(data?.status || 'pending').toLowerCase();
-        if (nextStatus === 'paid') {
+        if (['paid', 'validé', 'valide', 'completed', 'approved'].includes(nextStatus)) {
           clearPolling();
           const finalAmt = Number(data?.amount || amount || 0);
           setPaidAmount(finalAmt);
@@ -480,7 +480,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             await onRefreshData();
           }
           onNotify('success', 'Recharge réussie ! Votre solde a été crédité.');
-        } else if (nextStatus === 'failed') {
+        } else if (['failed', 'rejected', 'cancelled', 'expired'].includes(nextStatus)) {
           clearPolling();
           setStep('failed');
           onNotify('error', 'Paiement annulé / expiré, réessayez');
@@ -495,7 +495,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
     [activeProvider, amount, clearPolling, getAccessToken, onNotify, onRefreshData]
   );
 
-  // Polling automatique toutes les 5 secondes tant que l'écran d'attente est actif
+  // Polling automatique toutes les 5 secondes pendant 2 minutes (24 vérifications)
   useEffect(() => {
     if (!isOpen || step !== 'waiting' || !activePaymentId) {
       clearPolling();
@@ -503,20 +503,19 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
     }
 
     setPollCount(0);
-    const MAX_POLLS = 36; // 3 minutes (36 * 5s)
+    const MAX_POLLS = 24; // 2 minutes (24 * 5s)
+    let ticks = 0;
 
     pollTimerRef.current = setInterval(() => {
-      setPollCount((prev) => {
-        const next = prev + 1;
-        if (next >= MAX_POLLS) {
-          clearPolling();
-          setStep('failed');
-          onNotify('error', 'Paiement annulé / expiré, réessayez');
-          return next;
-        }
-        void checkDirectPaymentStatus(activePaymentId, false);
-        return next;
-      });
+      ticks += 1;
+      setPollCount(ticks);
+      if (ticks >= MAX_POLLS) {
+        clearPolling();
+        setStep('failed');
+        onNotify('error', 'Paiement annulé / expiré, réessayez');
+        return;
+      }
+      void checkDirectPaymentStatus(activePaymentId, false);
     }, 5000);
 
     const handleVisibility = () => {
@@ -537,8 +536,8 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
     setErrorMessage(null);
 
     const numericAmount = Math.floor(Number(amount));
-    if (!Number.isFinite(numericAmount) || numericAmount < 2000) {
-      const msg = 'Montant minimum : 2 000 XOF.';
+    if (!Number.isFinite(numericAmount) || numericAmount < 100) {
+      const msg = 'Montant minimum : 100 XOF.';
       setErrorMessage(msg);
       onNotify('error', msg);
       return;
@@ -843,7 +842,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
 
             <div className="space-y-1.5 px-2">
               <h4 className="text-base font-extrabold text-gray-900">
-                Validation sur votre téléphone
+                En attente de confirmation...
               </h4>
               <p className="text-xs font-semibold text-[#5B2E91] leading-relaxed">
                 Vérifiez votre téléphone, validez le paiement avec votre code secret...
@@ -911,7 +910,7 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             )}
 
             <p className="text-[11px] text-gray-400">
-              Vérification automatique toutes les 5 secondes ({Math.max(1, pollCount)}/36)
+              Vérification automatique toutes les 5 secondes pendant 2 minutes ({Math.min(24, pollCount)}/24)
             </p>
 
             <div className="grid grid-cols-2 gap-2 pt-1">
@@ -1082,18 +1081,18 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
             {/* Montant à recharger */}
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Montant à recharger (minimum 2 000 XOF)
+                Montant à recharger (minimum 100 XOF)
               </label>
               <input
                 type="number"
-                min={2000}
-                step="100"
+                min={100}
+                step="1"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 className="w-full min-h-[46px] px-4 rounded-xl bg-[#F6F5FA] border border-gray-200 text-sm font-mono-num font-bold text-gray-900 focus:outline-none focus:border-[#5B2E91]"
               />
               <div className="grid grid-cols-4 gap-1.5 mt-2">
-                {[2000, 5000, 10000, 25000].map((preset) => (
+                {[100, 2000, 5000, 10000].map((preset) => (
                   <button
                     key={preset}
                     type="button"

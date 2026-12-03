@@ -64,9 +64,9 @@ export default async function handler(req, res) {
 
     const body = await readJsonBody(req);
     const parsedAmount = formatAmountDecimal(body.amount);
-    if (!parsedAmount || parsedAmount.numeric < 2000) {
+    if (!parsedAmount || parsedAmount.numeric < 100) {
       res.status(400).json({
-        error: 'Montant invalide (minimum 2 000 XOF).',
+        error: 'Montant invalide (minimum 100 XOF).',
         code: 'invalid_amount',
         status: 400,
       });

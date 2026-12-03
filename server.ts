@@ -12,6 +12,7 @@ import referralCommissionsHandler from './api/referrals/commissions.js';
 import withdrawalRequestHandler from './api/withdrawals/request.js';
 import sonaraPayCreateHandler from './api/sonarapay/create.js';
 import sonaraPayWebhookHandler from './api/sonarapay/webhook.js';
+import unifiedWebhookHandler from './api/webhook.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,12 +22,31 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Le webhook SasPay doit recevoir le Buffer brut avant express.json() pour vérifier la signature HMAC
-  app.post(
+  // Route webhook unifiée (SASPay & SonaraPay) : répond TOUJOURS 200 OK
+  app.all(
+    '/api/webhook',
+    express.raw({ type: '*/*', limit: '1mb' }),
+    (req: Request, res: Response) => {
+      Promise.resolve(unifiedWebhookHandler(req, res)).catch((err) => {
+        console.error('[WEBHOOK-EXPRESS]', err);
+        if (!res.headersSent) {
+          res.status(200).json({ received: true });
+        }
+      });
+    }
+  );
+
+  // Le webhook SasPay doit recevoir le Buffer brut avant express.json()
+  app.all(
     '/api/saspay/webhook',
-    express.raw({ type: 'application/json', limit: '1mb' }),
-    (req: Request, res: Response, next: NextFunction) => {
-      Promise.resolve(webhookHandler(req, res)).catch(next);
+    express.raw({ type: '*/*', limit: '1mb' }),
+    (req: Request, res: Response) => {
+      Promise.resolve(webhookHandler(req, res)).catch((err) => {
+        console.error('[SASPAY-WEBHOOK-EXPRESS]', err);
+        if (!res.headersSent) {
+          res.status(200).json({ received: true });
+        }
+      });
     }
   );
 
