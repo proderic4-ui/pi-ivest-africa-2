@@ -40,6 +40,9 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activated_by_admin_name
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activation_reason text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activated_at timestamptz;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_duration_label text;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_active_par_admin boolean DEFAULT false;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_active_le timestamptz;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_active_par_nom text;
 
 -- Table des plans VIP achetés / activés par utilisateur
 CREATE TABLE IF NOT EXISTS public.user_plans (
@@ -65,6 +68,9 @@ ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activated_by_admin_na
 ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activation_reason text;
 ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activated_at timestamptz;
 ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_duration_label text;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_active_par_admin boolean DEFAULT false;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_active_le timestamptz;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_active_par_nom text;
 
 -- Table de l'historique des transactions (bonus, pointage, investissement, retrait, admin, commission)
 CREATE TABLE IF NOT EXISTS public.transactions (
@@ -866,4 +872,75 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.credit_deposit_atomic(uuid, text, text, numeric) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.get_admin_dashboard_totals()
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_total_deposits numeric := 0;
+  v_total_withdrawals numeric := 0;
+  v_total_distributed numeric := 0;
+  v_deposit_count bigint := 0;
+  v_withdrawal_count bigint := 0;
+  v_distributed_count bigint := 0;
+BEGIN
+  IF NOT public.is_pi_admin() THEN
+    RAISE EXCEPTION 'Accès refusé : administrateur requis.';
+  END IF;
+
+  WITH tx_norm AS (
+    SELECT
+      LOWER(TRIM(COALESCE(t.type, ''))) AS tx_type,
+      LOWER(TRIM(COALESCE(tj->>'status', tj->>'statut', t.status, ''))) AS tx_status,
+      COALESCE(
+        NULLIF(t.amount, 0),
+        CASE
+          WHEN (tj->>'montant') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN NULLIF((tj->>'montant')::numeric, 0)
+          ELSE NULL
+        END,
+        t.net_amount,
+        0
+      ) AS tx_amount
+    FROM public.transactions t
+    CROSS JOIN LATERAL (SELECT to_jsonb(t) AS tj) j
+  ),
+  tx_valid AS (
+    SELECT tx_type, tx_amount
+    FROM tx_norm
+    WHERE tx_status IN ('success', 'validé', 'valide', 'validated', 'completed', 'paid', 'approved', 'succeeded')
+      AND tx_amount > 0
+  )
+  SELECT
+    COALESCE(SUM(CASE WHEN tx_type IN ('deposit', 'depot', 'dépôt', 'recharge') THEN tx_amount ELSE 0 END), 0),
+    COALESCE(SUM(CASE WHEN tx_type IN ('withdrawal', 'retrait') THEN tx_amount ELSE 0 END), 0),
+    COALESCE(SUM(CASE WHEN tx_type IN ('welcome_bonus', 'bonus', 'daily_pointage', 'pointage', 'commission', 'admin_credit', 'refund') THEN tx_amount ELSE 0 END), 0),
+    COUNT(*) FILTER (WHERE tx_type IN ('deposit', 'depot', 'dépôt', 'recharge')),
+    COUNT(*) FILTER (WHERE tx_type IN ('withdrawal', 'retrait')),
+    COUNT(*) FILTER (WHERE tx_type IN ('welcome_bonus', 'bonus', 'daily_pointage', 'pointage', 'commission', 'admin_credit', 'refund'))
+  INTO
+    v_total_deposits,
+    v_total_withdrawals,
+    v_total_distributed,
+    v_deposit_count,
+    v_withdrawal_count,
+    v_distributed_count
+  FROM tx_valid;
+
+  RETURN jsonb_build_object(
+    'total_deposits', v_total_deposits,
+    'total_withdrawals', v_total_withdrawals,
+    'total_distributed', v_total_distributed,
+    'deposit_count', v_deposit_count,
+    'withdrawal_count', v_withdrawal_count,
+    'distributed_count', v_distributed_count
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_admin_dashboard_totals() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_admin_dashboard_totals() TO authenticated;
 

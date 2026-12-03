@@ -723,6 +723,7 @@ export async function adminActivateVipPlanRpc(
     success?: boolean;
     user_plan_id?: string;
     plan_name?: string;
+    vip_active_par_admin?: boolean;
     error?: string;
   };
 
@@ -733,9 +734,12 @@ export async function adminActivateVipPlanRpc(
     };
   }
 
-  // Enrichissement résilient si le schéma utilise encore l'ancienne signature 2-arg
-  if (usedLegacySignature) {
+  // Enrichissement résilient si le schéma utilise une ancienne signature (2-arg ou avant migration 20261203)
+  if (usedLegacySignature || parsed.vip_active_par_admin !== true) {
     const trackingPayload: Record<string, unknown> = {
+      vip_active_par_admin: true,
+      vip_active_le: nowIso,
+      vip_active_par_nom: cleanAdminName,
       vip_activated_by: 'admin',
       vip_activated_by_admin_id: options.adminId || null,
       vip_activated_by_admin_name: cleanAdminName,

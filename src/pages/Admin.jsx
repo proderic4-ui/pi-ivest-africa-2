@@ -107,9 +107,14 @@ function extractReceiptRef(tx) {
 }
 
 function isWithdrawalPaid(tx) {
+  const st = String(tx?.status ?? tx?.statut ?? '').toLowerCase().trim();
   return (
-    tx?.status === 'completed' ||
-    tx?.status === 'approved'
+    st === 'completed' ||
+    st === 'approved' ||
+    st === 'paid' ||
+    st === 'success' ||
+    st === 'validé' ||
+    st === 'valide'
   );
 }
 
@@ -166,7 +171,17 @@ function getUserBalance(user) {
   return Number.isFinite(num) ? num : 0;
 }
 
-const VALIDATED_DEPOSIT_TYPES = new Set(['deposit', 'recharge']);
+const VALIDATED_DEPOSIT_TYPES = new Set(['deposit', 'depot', 'dépôt', 'recharge']);
+const VALIDATED_WITHDRAWAL_TYPES = new Set(['withdrawal', 'retrait']);
+const DISTRIBUTED_BALANCE_TYPES = new Set([
+  'welcome_bonus',
+  'bonus',
+  'daily_pointage',
+  'pointage',
+  'commission',
+  'admin_credit',
+  'refund',
+]);
 const VALIDATED_TX_STATUSES = new Set([
   'success',
   'completed',
@@ -174,18 +189,68 @@ const VALIDATED_TX_STATUSES = new Set([
   'paid',
   'validé',
   'valide',
+  'validated',
+  'succeeded',
 ]);
 
+function getTxTypeLower(tx) {
+  return String(tx?.type || '').toLowerCase().trim();
+}
+
+function getTxStatusLower(tx) {
+  return String(tx?.status ?? tx?.statut ?? '').toLowerCase().trim();
+}
+
+function getTxAmount(tx) {
+  const candidates = [tx?.amount, tx?.montant, tx?.net_amount];
+  for (const val of candidates) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  return 0;
+}
+
 function isValidatedDepositTx(tx) {
-  const type = String(tx?.type || '').toLowerCase();
-  const status = String(tx?.status || '').toLowerCase();
-  return VALIDATED_DEPOSIT_TYPES.has(type) && VALIDATED_TX_STATUSES.has(status);
+  return VALIDATED_DEPOSIT_TYPES.has(getTxTypeLower(tx)) && VALIDATED_TX_STATUSES.has(getTxStatusLower(tx));
+}
+
+function isValidatedWithdrawalTx(tx) {
+  return VALIDATED_WITHDRAWAL_TYPES.has(getTxTypeLower(tx)) && VALIDATED_TX_STATUSES.has(getTxStatusLower(tx));
+}
+
+function isValidatedDistributedTx(tx) {
+  return DISTRIBUTED_BALANCE_TYPES.has(getTxTypeLower(tx)) && VALIDATED_TX_STATUSES.has(getTxStatusLower(tx));
 }
 
 function isValidatedCommissionTx(tx) {
-  const type = String(tx?.type || '').toLowerCase();
-  const status = String(tx?.status || '').toLowerCase();
-  return type === 'commission' && VALIDATED_TX_STATUSES.has(status);
+  return getTxTypeLower(tx) === 'commission' && VALIDATED_TX_STATUSES.has(getTxStatusLower(tx));
+}
+
+async function fetchAllTableRows(table, orderColumn = 'created_at') {
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 50;
+  const rows = [];
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const from = page * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+    let query = supabase.from(table).select('*').range(from, to);
+    if (orderColumn) {
+      query = query.order(orderColumn, { ascending: false });
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      return { data: rows.length > 0 ? rows : null, error };
+    }
+    const batch = Array.isArray(data) ? data : [];
+    rows.push(...batch);
+    if (batch.length < PAGE_SIZE) {
+      break;
+    }
+  }
+
+  return { data: rows, error: null };
 }
 
 function getLeaderboardPeriodStartMs(period) {
@@ -343,6 +408,7 @@ export default function Admin({
   const [userPlans, setUserPlans] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [referrals, setReferrals] = useState([]);
+  const [dashboardRpcTotals, setDashboardRpcTotals] = useState(null);
 
   const [userSearch, setUserSearch] = useState('');
   const [userSortBy, setUserSortBy] = useState('recent'); // 'recent' | 'team_desc'
@@ -354,8 +420,8 @@ export default function Admin({
   const [selectedSponsorEntry, setSelectedSponsorEntry] = useState(null);
   const [sponsorDetailShowAll, setSponsorDetailShowAll] = useState(false);
 
-  // Onglet Utilisateurs VIP & Fiche utilisateur (Historique VIP)
-  const [vipOriginFilter, setVipOriginFilter] = useState('all'); // 'all' | 'admin' | 'auto_paid'
+  // Onglet Utilisateurs VIP & Fiche utilisateur (Historique VIP) : 2 onglets ('admin' | 'self')
+  const [vipOriginFilter, setVipOriginFilter] = useState('admin'); // 'admin' | 'self'
   const [vipSearch, setVipSearch] = useState('');
   const [userDetailModalUser, setUserDetailModalUser] = useState(null);
 
@@ -483,23 +549,15 @@ export default function Admin({
       const silent = Boolean(options?.silent);
       if (!silent) setLoading(true);
       try {
-        const [profilesRes, plansRes, txRes, referralsRes] = await Promise.all([
-          supabase
-            .from('profiles')
-            .select('*')
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('user_plans')
-            .select('*')
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('transactions')
-            .select('*')
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('referrals')
-            .select('*')
-            .order('created_at', { ascending: false }),
+        const [profilesRes, plansRes, txRes, referralsRes, totalsRpcRes] = await Promise.all([
+          fetchAllTableRows('profiles', 'created_at'),
+          fetchAllTableRows('user_plans', 'created_at'),
+          fetchAllTableRows('transactions', 'created_at'),
+          fetchAllTableRows('referrals', 'created_at'),
+          Promise.resolve(supabase.rpc('get_admin_dashboard_totals')).catch(() => ({
+            data: null,
+            error: { message: 'RPC indisponible' },
+          })),
         ]);
 
         if (profilesRes.error) {
@@ -524,6 +582,10 @@ export default function Admin({
 
         if (!referralsRes.error && Array.isArray(referralsRes.data)) {
           setReferrals(referralsRes.data);
+        }
+
+        if (!totalsRpcRes.error && totalsRpcRes.data && typeof totalsRpcRes.data === 'object') {
+          setDashboardRpcTotals(totalsRpcRes.data);
         }
       } catch (err) {
         if (!silent) {
@@ -621,27 +683,62 @@ export default function Admin({
     return activeIds.size;
   }, [userPlans, users]);
 
-  const totalDepositsXOF = useMemo(() => {
+  const clientDepositsXOF = useMemo(() => {
     return transactions
-      .filter(
-        (tx) =>
-          (tx.type === 'deposit' || tx.type === 'recharge') &&
-          (tx.status === 'success' ||
-            tx.status === 'completed' ||
-            tx.status === 'approved' ||
-            tx.status === 'paid' ||
-            tx.status === 'validé')
-      )
-      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+      .filter((tx) => isValidatedDepositTx(tx))
+      .reduce((sum, tx) => sum + getTxAmount(tx), 0);
   }, [transactions]);
 
+  const clientWithdrawalsXOF = useMemo(() => {
+    return transactions
+      .filter((tx) => isValidatedWithdrawalTx(tx))
+      .reduce((sum, tx) => sum + getTxAmount(tx), 0);
+  }, [transactions]);
+
+  const clientDistributedXOF = useMemo(() => {
+    return transactions
+      .filter((tx) => isValidatedDistributedTx(tx))
+      .reduce((sum, tx) => sum + getTxAmount(tx), 0);
+  }, [transactions]);
+
+  const totalDepositsXOF = useMemo(() => {
+    const rpcVal = Number(dashboardRpcTotals?.total_deposits);
+    if (dashboardRpcTotals && Number.isFinite(rpcVal)) {
+      return Math.max(rpcVal, clientDepositsXOF);
+    }
+    return clientDepositsXOF;
+  }, [dashboardRpcTotals, clientDepositsXOF]);
+
+  const totalWithdrawalsXOF = useMemo(() => {
+    const rpcVal = Number(dashboardRpcTotals?.total_withdrawals);
+    if (dashboardRpcTotals && Number.isFinite(rpcVal)) {
+      return Math.max(rpcVal, clientWithdrawalsXOF);
+    }
+    return clientWithdrawalsXOF;
+  }, [dashboardRpcTotals, clientWithdrawalsXOF]);
+
+  const totalDistributedXOF = useMemo(() => {
+    const rpcVal = Number(dashboardRpcTotals?.total_distributed);
+    if (dashboardRpcTotals && Number.isFinite(rpcVal)) {
+      return Math.max(rpcVal, clientDistributedXOF);
+    }
+    return clientDistributedXOF;
+  }, [dashboardRpcTotals, clientDistributedXOF]);
+
   const allWithdrawals = useMemo(
-    () => transactions.filter((tx) => tx.type === 'withdrawal' || tx.type === 'retrait'),
+    () =>
+      transactions.filter((tx) =>
+        VALIDATED_WITHDRAWAL_TYPES.has(getTxTypeLower(tx))
+      ),
     [transactions]
   );
 
   const pendingWithdrawals = useMemo(
-    () => allWithdrawals.filter((w) => w.status === 'pending'),
+    () =>
+      allWithdrawals.filter((w) => {
+        const st = getTxStatusLower(w);
+        return st === 'pending' || st === 'en_attente';
+      }),
     [allWithdrawals]
   );
 
@@ -651,7 +748,11 @@ export default function Admin({
   );
 
   const rejectedWithdrawals = useMemo(
-    () => allWithdrawals.filter((w) => w.status === 'rejected'),
+    () =>
+      allWithdrawals.filter((w) => {
+        const st = getTxStatusLower(w);
+        return st === 'rejected' || st === 'failed' || st === 'cancelled' || st === 'refusé';
+      }),
     [allWithdrawals]
   );
 
@@ -1158,8 +1259,8 @@ export default function Admin({
     );
   }, [resolvedProfile]);
 
-  // Base complète des activations VIP (user_plans + repli anciens profils VIP sans user_plans)
-  const { allVipEntries, vipHistoryByUserId } = useMemo(() => {
+  // Base complète des activations VIP + séparation stricte des Actifs VIP (vip_active_par_admin)
+  const { allVipEntries, vipHistoryByUserId, activeVipUsersList } = useMemo(() => {
     const planTxsByUser = {};
     for (const tx of transactions) {
       if (!tx.user_id) continue;
@@ -1169,15 +1270,42 @@ export default function Admin({
       }
     }
 
-    const inferSource = (row, userObj, isFromPlan) => {
-      const rawSource = String(row?.vip_activated_by || '').toLowerCase().trim();
-      if (rawSource === 'admin' || rawSource === 'auto' || rawSource === 'paiement') {
-        return rawSource;
+    const inferOrigin = (row, userObj, isFromPlan) => {
+      // 1. Priorité absolue à la colonne explicite vip_active_par_admin
+      if (row && typeof row.vip_active_par_admin === 'boolean') {
+        return row.vip_active_par_admin ? 'admin' : 'paiement';
+      }
+      if (!isFromPlan && userObj && typeof userObj.vip_active_par_admin === 'boolean') {
+        return userObj.vip_active_par_admin ? 'admin' : 'paiement';
       }
 
+      // 2. Identifiant admin explicite ou nom admin réel (hors marqueur générique historique)
+      const adminId = row?.vip_activated_by_admin_id || (!isFromPlan ? userObj?.vip_activated_by_admin_id : null);
+      if (adminId) return 'admin';
+
+      const explicitAdminName = String(
+        row?.vip_active_par_nom ||
+          row?.vip_activated_by_admin_name ||
+          (!isFromPlan ? userObj?.vip_active_par_nom || userObj?.vip_activated_by_admin_name : '') ||
+          ''
+      ).trim();
+
+      const rawSource = String(row?.vip_activated_by || '').toLowerCase().trim();
+      if (rawSource === 'paiement' || rawSource === 'auto') {
+        return rawSource;
+      }
+      if (
+        rawSource === 'admin' &&
+        explicitAdminName &&
+        explicitAdminName !== 'Administrateur (historique)'
+      ) {
+        return 'admin';
+      }
+
+      // 3. Vérification dans l'historique des transactions (PLAN-ADMIN-% vs PLAN-%)
       const userTxs = planTxsByUser[userObj?.id || row?.user_id] || [];
       const rowId = row?.id ? String(row.id) : '';
-      const rowMs = new Date(row?.vip_activated_at || row?.created_at || 0).getTime() || 0;
+      const rowMs = new Date(row?.vip_active_le || row?.vip_activated_at || row?.created_at || 0).getTime() || 0;
 
       const matchedTx = userTxs.find((tx) => {
         const ref = String(tx.receipt_ref || '');
@@ -1198,8 +1326,12 @@ export default function Admin({
         }
       }
 
-      // Pour les anciens VIP déjà en base dont l'origine est inconnue -> 'admin' pour ne pas les perdre
-      return 'admin';
+      if (!isFromPlan && userTxs.some((tx) => String(tx.receipt_ref || '').startsWith('PLAN-ADMIN-'))) {
+        return 'admin';
+      }
+
+      // Par défaut : false (VIP payé par l'utilisateur lui-même)
+      return 'paiement';
     };
 
     const entries = [];
@@ -1210,31 +1342,32 @@ export default function Admin({
       if (!owner) continue;
       usersWithPlanRows.add(plan.user_id);
 
-      const source = inferSource(plan, owner, true);
+      const source = inferOrigin(plan, owner, true);
+      const isAdminOrigin = source === 'admin';
       const levelInfo = getVipLevelInfo(plan.plan_id, plan.plan_name);
       const ownerCountry = findCountryByInput(owner.country, owner.phone);
       const countryName = owner.country || ownerCountry?.name || 'Zone XOF';
-      const displayName =
-        owner.full_name || owner.name || `Membre ${countryName}`;
+      const displayName = owner.full_name || owner.name || `Membre ${countryName}`;
       const displayPhone = formatDisplayPhone(owner.phone || '', owner.country);
-      const activatedAt = plan.vip_activated_at || plan.created_at;
+      const activatedAt = plan.vip_active_le || plan.vip_activated_at || plan.created_at;
       const activatedMs = new Date(activatedAt || 0).getTime() || 0;
       const durationLabel = getDurationLabelFromPlan(plan, owner);
       const statusInfo = getVipEntryStatus(plan, owner);
 
-      const activatedByLabel =
-        source === 'admin'
-          ? plan.vip_activated_by_admin_name ||
-            owner.vip_activated_by_admin_name ||
-            'Administrateur (historique)'
-          : source === 'paiement'
-          ? 'Paiement utilisateur'
-          : 'Automatique';
+      const activatedByLabel = isAdminOrigin
+        ? plan.vip_active_par_nom ||
+          plan.vip_activated_by_admin_name ||
+          owner.vip_active_par_nom ||
+          owner.vip_activated_by_admin_name ||
+          'Administrateur'
+        : source === 'auto'
+        ? 'Automatique'
+        : 'Achat utilisateur';
 
       const reasonLabel =
         plan.vip_activation_reason ||
-        (source === 'admin'
-          ? owner.vip_activation_reason || 'Activation historique'
+        (isAdminOrigin
+          ? owner.vip_activation_reason || 'Activation manuelle admin'
           : 'Achat direct utilisateur');
 
       entries.push({
@@ -1252,6 +1385,7 @@ export default function Admin({
         vipDisplay: levelInfo.displayLabel,
         activatedAt,
         activatedMs,
+        vipActiveParAdmin: isAdminOrigin,
         activatedBySource: source,
         activatedByAdminId: plan.vip_activated_by_admin_id || owner.vip_activated_by_admin_id || null,
         activatedByLabel,
@@ -1262,7 +1396,7 @@ export default function Admin({
       });
     }
 
-    // Repli pour anciens comptes ayant VIP sur `profiles` sans ligne dans `user_plans`
+    // Repli pour comptes VIP sur `profiles` sans ligne dans `user_plans`
     for (const u of users) {
       if (usersWithPlanRows.has(u.id)) continue;
       const vipText = String(u.current_vip || u.vip_name || '').trim();
@@ -1271,27 +1405,27 @@ export default function Admin({
       );
       if (!hasVipFlag) continue;
 
-      const source = inferSource(u, u, false);
+      const source = inferOrigin(u, u, false);
+      const isAdminOrigin = source === 'admin';
       const levelInfo = getVipLevelInfo(null, vipText || 'VIP 1');
       const ownerCountry = findCountryByInput(u.country, u.phone);
       const countryName = u.country || ownerCountry?.name || 'Zone XOF';
       const displayName = u.full_name || u.name || `Membre ${countryName}`;
       const displayPhone = formatDisplayPhone(u.phone || '', u.country);
-      const activatedAt = u.vip_activated_at || u.created_at;
+      const activatedAt = u.vip_active_le || u.vip_activated_at || u.created_at;
       const activatedMs = new Date(activatedAt || 0).getTime() || 0;
       const durationLabel = getDurationLabelFromPlan(null, u);
       const statusInfo = getVipEntryStatus(null, u);
 
-      const activatedByLabel =
-        source === 'admin'
-          ? u.vip_activated_by_admin_name || 'Administrateur (historique)'
-          : source === 'paiement'
-          ? 'Paiement utilisateur'
-          : 'Automatique';
+      const activatedByLabel = isAdminOrigin
+        ? u.vip_active_par_nom || u.vip_activated_by_admin_name || 'Administrateur'
+        : source === 'auto'
+        ? 'Automatique'
+        : 'Achat utilisateur';
 
       const reasonLabel =
         u.vip_activation_reason ||
-        (source === 'admin' ? 'Activation historique' : 'Achat direct utilisateur');
+        (isAdminOrigin ? 'Activation manuelle admin' : 'Achat direct utilisateur');
 
       entries.push({
         entryId: `profile_${u.id}`,
@@ -1308,6 +1442,7 @@ export default function Admin({
         vipDisplay: levelInfo.displayLabel,
         activatedAt,
         activatedMs,
+        vipActiveParAdmin: isAdminOrigin,
         activatedBySource: source,
         activatedByAdminId: u.vip_activated_by_admin_id || null,
         activatedByLabel,
@@ -1326,30 +1461,118 @@ export default function Admin({
       historyMap[entry.userId].push(entry);
     }
 
-    return { allVipEntries: entries, vipHistoryByUserId: historyMap };
+    // Construire la liste exacte des Actifs VIP (1 ligne par utilisateur compté dans activeVipCount)
+    const activeVipIds = new Set();
+    for (const p of userPlans) {
+      if (p.status === 'active') activeVipIds.add(p.user_id);
+    }
+    for (const u of users) {
+      if (u.has_purchased || u.has_active_vip) activeVipIds.add(u.id);
+    }
+
+    const activeUsersList = [];
+    for (const uid of activeVipIds) {
+      const owner = usersById[uid];
+      if (!owner) continue;
+      const userEntries = historyMap[uid] || [];
+      const activePlanEntry = userEntries.find((item) => item.plan?.status === 'active') || userEntries[0] || null;
+
+      // Règle stricte sur profiles.vip_active_par_admin (true = activé par admin, false/null = acheté par eux-mêmes)
+      let isAdminUser = false;
+      if (typeof owner.vip_active_par_admin === 'boolean') {
+        isAdminUser = owner.vip_active_par_admin;
+      } else if (activePlanEntry) {
+        isAdminUser = Boolean(activePlanEntry.vipActiveParAdmin);
+      } else {
+        isAdminUser = inferOrigin(owner, owner, false) === 'admin';
+      }
+
+      if (activePlanEntry) {
+        activeUsersList.push({
+          ...activePlanEntry,
+          entryId: `vip_user_${uid}`,
+          vipActiveParAdmin: isAdminUser,
+          activatedBySource: isAdminUser ? 'admin' : 'paiement',
+          activatedAt:
+            owner.vip_active_le ||
+            activePlanEntry.activatedAt ||
+            owner.vip_activated_at ||
+            owner.created_at,
+          activatedByLabel: isAdminUser
+            ? owner.vip_active_par_nom ||
+              owner.vip_activated_by_admin_name ||
+              activePlanEntry.activatedByLabel ||
+              'Administrateur'
+            : 'Achat utilisateur',
+        });
+      } else {
+        const vipText = String(owner.current_vip || owner.vip_name || '').trim();
+        const levelInfo = getVipLevelInfo(null, vipText || 'VIP 1');
+        const ownerCountry = findCountryByInput(owner.country, owner.phone);
+        const countryName = owner.country || ownerCountry?.name || 'Zone XOF';
+        const displayName = owner.full_name || owner.name || `Membre ${countryName}`;
+        const displayPhone = formatDisplayPhone(owner.phone || '', owner.country);
+        const activatedAt = owner.vip_active_le || owner.vip_activated_at || owner.created_at;
+        const activatedMs = new Date(activatedAt || 0).getTime() || 0;
+        const statusInfo = getVipEntryStatus(null, owner);
+
+        activeUsersList.push({
+          entryId: `vip_user_${uid}`,
+          userId: owner.id,
+          user: owner,
+          plan: null,
+          displayName,
+          displayPhone,
+          rawPhone: String(owner.phone || ''),
+          flag: ownerCountry?.flag || '🌍',
+          countryName,
+          vipLevel: levelInfo.levelLabel,
+          vipPlanName: levelInfo.planName,
+          vipDisplay: levelInfo.displayLabel,
+          activatedAt,
+          activatedMs,
+          vipActiveParAdmin: isAdminUser,
+          activatedBySource: isAdminUser ? 'admin' : 'paiement',
+          activatedByAdminId: owner.vip_activated_by_admin_id || null,
+          activatedByLabel: isAdminUser
+            ? owner.vip_active_par_nom || owner.vip_activated_by_admin_name || 'Administrateur'
+            : 'Achat utilisateur',
+          reason:
+            owner.vip_activation_reason ||
+            (isAdminUser ? 'Activation manuelle admin' : 'Achat direct utilisateur'),
+          durationLabel: getDurationLabelFromPlan(null, owner),
+          statusLabel: statusInfo.label,
+          isActive: statusInfo.isActive,
+        });
+      }
+    }
+
+    activeUsersList.sort(
+      (a, b) =>
+        (new Date(b.activatedAt || 0).getTime() || 0) -
+        (new Date(a.activatedAt || 0).getTime() || 0)
+    );
+
+    return {
+      allVipEntries: entries,
+      vipHistoryByUserId: historyMap,
+      activeVipUsersList: activeUsersList,
+    };
   }, [userPlans, users, usersById, transactions]);
 
   const adminManualVipEntries = useMemo(
-    () => allVipEntries.filter((entry) => entry.activatedBySource === 'admin'),
-    [allVipEntries]
+    () => activeVipUsersList.filter((entry) => entry.vipActiveParAdmin === true),
+    [activeVipUsersList]
   );
 
-  const paidOrAutoVipEntries = useMemo(
-    () =>
-      allVipEntries.filter(
-        (entry) =>
-          entry.activatedBySource === 'paiement' || entry.activatedBySource === 'auto'
-      ),
-    [allVipEntries]
+  const selfPurchasedVipEntries = useMemo(
+    () => activeVipUsersList.filter((entry) => !entry.vipActiveParAdmin),
+    [activeVipUsersList]
   );
 
   const filteredVipEntries = useMemo(() => {
     const base =
-      vipOriginFilter === 'admin'
-        ? adminManualVipEntries
-        : vipOriginFilter === 'auto_paid'
-        ? paidOrAutoVipEntries
-        : allVipEntries;
+      vipOriginFilter === 'admin' ? adminManualVipEntries : selfPurchasedVipEntries;
 
     const q = vipSearch.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
@@ -1362,15 +1585,15 @@ export default function Admin({
         entry.rawPhone.toLowerCase().includes(q) ||
         (qDigits.length >= 2 && entry.rawPhone.replace(/\D/g, '').includes(qDigits)) ||
         entry.countryName.toLowerCase().includes(q) ||
+        entry.vipLevel.toLowerCase().includes(q) ||
         entry.vipDisplay.toLowerCase().includes(q) ||
         entry.reason.toLowerCase().includes(q) ||
         entry.activatedByLabel.toLowerCase().includes(q)
       );
     });
   }, [
-    allVipEntries,
     adminManualVipEntries,
-    paidOrAutoVipEntries,
+    selfPurchasedVipEntries,
     vipOriginFilter,
     vipSearch,
   ]);
@@ -2294,7 +2517,7 @@ export default function Admin({
                         : 'bg-purple-50 text-[#5B2E91] border border-purple-200'
                     }`}
                   >
-                    {allVipEntries.length}
+                    {activeVipUsersList.length}
                   </span>
                 </button>
 
@@ -2389,7 +2612,7 @@ export default function Admin({
         <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {[
             { key: 'withdrawals', label: `Retraits (${pendingWithdrawals.length})` },
-            { key: 'vip_users', label: `Utilisateurs VIP (${allVipEntries.length})` },
+            { key: 'vip_users', label: `Actifs VIP (${activeVipUsersList.length})` },
             { key: 'leaderboard', label: 'Top Inviteurs' },
             { key: 'users', label: `Utilisateurs (${users.length})` },
             { key: 'dashboard', label: 'Tableau de bord' },
@@ -2474,7 +2697,7 @@ export default function Admin({
                 </div>
               </div>
 
-              {/* Carte 3 : Dépôts totaux */}
+              {/* Carte 3 : Dépôts totaux (calculés depuis transactions) */}
               <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-center justify-between">
                 <div>
                   <p className="text-xs font-medium text-slate-500">Dépôts totaux</p>
@@ -2482,7 +2705,7 @@ export default function Admin({
                     {formatXOF(totalDepositsXOF)}
                   </p>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Somme des recharges validées
+                    Somme des dépôts validés (transactions)
                   </p>
                 </div>
                 <div className="w-12 h-12 rounded-2xl bg-purple-50 border border-purple-100 flex items-center justify-center text-[#5B2E91] shrink-0">
@@ -2490,7 +2713,53 @@ export default function Admin({
                 </div>
               </div>
 
-              {/* Carte 4 : Retraits en attente */}
+              {/* Carte 4 : Retraits totaux (calculés depuis transactions) */}
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setWithdrawalFilter('paid');
+                  setActiveSection('withdrawals');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    setWithdrawalFilter('paid');
+                    setActiveSection('withdrawals');
+                  }
+                }}
+                className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-center justify-between cursor-pointer hover:border-emerald-200 transition"
+              >
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Retraits totaux</p>
+                  <p className="text-3xl font-extrabold font-mono-num text-emerald-700 mt-1.5">
+                    {formatXOF(totalWithdrawalsXOF)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Somme des retraits validés (transactions)
+                  </p>
+                </div>
+                <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-700 shrink-0">
+                  <ArrowUpRight className="w-6 h-6" />
+                </div>
+              </div>
+
+              {/* Carte 5 : Solde total distribué (calculé depuis transactions) */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Solde total distribué</p>
+                  <p className="text-3xl font-extrabold font-mono-num text-slate-900 mt-1.5">
+                    {formatXOF(totalDistributedXOF)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Bonus, gains VIP, commissions et crédits (transactions)
+                  </p>
+                </div>
+                <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-[#F5A623] shrink-0">
+                  <TrendingUp className="w-6 h-6" />
+                </div>
+              </div>
+
+              {/* Carte 6 : Retraits en attente */}
               <div
                 role="button"
                 tabIndex={0}
@@ -3294,7 +3563,7 @@ export default function Admin({
         )}
 
         {/* ================================================================ */}
-        {/* VUE 5 : UTILISATEURS VIP (FILTRES ADMIN vs PAYÉS / AUTO)         */}
+        {/* VUE 5 : ACTIFS VIP — 2 ONGLETS SÉPARÉS (ADMIN vs ACHETÉS)        */}
         {/* ================================================================ */}
         {activeSection === 'vip_users' && (
           <div className="space-y-4">
@@ -3304,52 +3573,45 @@ export default function Admin({
                   <div className="flex items-center gap-2">
                     <Crown className="w-5 h-5 text-[#F5A623] shrink-0" />
                     <h1 className="text-xl font-serif font-bold text-slate-900">
-                      Utilisateurs VIP
+                      Actifs VIP ({activeVipUsersList.length})
                     </h1>
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    Séparation claire entre les VIP que vous avez activés manuellement et les VIP payés / automatiques.
+                    2 listes séparées : VIP activés manuellement par vous et VIP achetés par les membres eux-mêmes.
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-purple-50 border border-purple-200 px-3.5 py-2.5 text-xs font-extrabold text-[#5B2E91] shrink-0">
-                  Tu as activé{' '}
-                  <span className="font-mono-num text-sm text-[#F5A623] bg-[#5B2E91] px-2 py-0.5 rounded-full mx-0.5">
-                    {adminManualVipEntries.length}
-                  </span>{' '}
-                  VIP manuellement
+                <div className="rounded-2xl bg-purple-50 border border-purple-200 px-3.5 py-2 text-[11px] font-bold text-[#5B2E91] shrink-0">
+                  <span className="font-mono-num font-extrabold">{adminManualVipEntries.length}</span> activés par moi ·{' '}
+                  <span className="font-mono-num font-extrabold">{selfPurchasedVipEntries.length}</span> achetés par eux-mêmes
                 </div>
               </div>
 
-              {/* 3 Boutons Filtres */}
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+              {/* 2 Onglets en haut */}
+              <div className="grid grid-cols-2 gap-2">
                 {[
-                  {
-                    key: 'all',
-                    label: `Tous les VIP (${allVipEntries.length})`,
-                  },
                   {
                     key: 'admin',
                     label: `VIP activés par moi (${adminManualVipEntries.length})`,
                   },
                   {
-                    key: 'auto_paid',
-                    label: `VIP payés / auto (${paidOrAutoVipEntries.length})`,
+                    key: 'self',
+                    label: `VIP achetés par eux-mêmes (${selfPurchasedVipEntries.length})`,
                   },
-                ].map((pill) => {
-                  const active = vipOriginFilter === pill.key;
+                ].map((tab) => {
+                  const active = vipOriginFilter === tab.key;
                   return (
                     <button
-                      key={pill.key}
+                      key={tab.key}
                       type="button"
-                      onClick={() => setVipOriginFilter(pill.key)}
-                      className={`px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition shrink-0 ${
+                      onClick={() => setVipOriginFilter(tab.key)}
+                      className={`py-3 px-3 rounded-2xl text-xs font-bold border transition text-center ${
                         active
-                          ? 'bg-[#5B2E91] text-white shadow-sm'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          ? 'bg-[#5B2E91] text-white border-[#5B2E91] shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      {pill.label}
+                      {tab.label}
                     </button>
                   );
                 })}
@@ -3362,60 +3624,53 @@ export default function Admin({
                   type="text"
                   value={vipSearch}
                   onChange={(e) => setVipSearch(e.target.value)}
-                  placeholder="Rechercher par nom, téléphone, niveau VIP ou raison..."
+                  placeholder="Rechercher par nom, téléphone, pays ou niveau VIP..."
                   className="w-full min-h-[46px] pl-11 pr-4 rounded-2xl bg-[#f4f3f8] border border-slate-200 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#5B2E91]"
                 />
               </div>
             </section>
 
-            {/* Liste des VIP filtrés */}
+            {/* Liste des VIP de l'onglet actif */}
             {loading ? (
               <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-8 text-center text-xs text-slate-500">
-                Chargement des abonnements VIP...
+                Chargement des utilisateurs VIP...
               </div>
             ) : filteredVipEntries.length === 0 ? (
               <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-10 text-center space-y-2.5">
                 <Crown className="w-9 h-9 text-[#F5A623]/60 mx-auto" />
                 <p className="text-sm font-semibold text-slate-700">
-                  Aucun VIP trouvé dans cette catégorie.
+                  {vipOriginFilter === 'admin'
+                    ? 'Aucun VIP activé manuellement par admin trouvé.'
+                    : 'Aucun VIP acheté directement par les utilisateurs trouvé.'}
                 </p>
               </div>
             ) : (
               <div className="space-y-3">
                 {filteredVipEntries.map((entry) => {
-                  const isAdminOrigin = entry.activatedBySource === 'admin';
+                  const isAdminOrigin = entry.vipActiveParAdmin === true;
                   return (
                     <article
                       key={entry.entryId}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setUserDetailModalUser(entry.user)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setUserDetailModalUser(entry.user);
-                        }
-                      }}
-                      className="bg-white rounded-3xl border border-slate-100 hover:border-[#5B2E91]/40 shadow-sm hover:shadow-md p-4 sm:p-5 space-y-3.5 cursor-pointer transition"
+                      className="bg-white rounded-3xl border border-slate-100 hover:border-[#5B2E91]/35 shadow-sm p-4 sm:p-5 space-y-3 transition"
                     >
-                      {/* En-tête : Nom + Téléphone + Pays, Niveau VIP, Statut Actif/Expiré */}
+                      {/* En-tête : Nom + Téléphone + Pays + Niveau VIP + Statut + Bouton Voir */}
                       <div className="flex items-start justify-between gap-3 flex-wrap">
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="text-sm font-extrabold text-slate-900 truncate">
-                              {entry.flag} {entry.displayName}
+                              {entry.displayName}
                             </p>
                             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-purple-50 text-[#5B2E91] border border-purple-200">
-                              {entry.vipDisplay}
+                              {entry.vipLevel}
                             </span>
                             <span
-                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                                isAdminOrigin
-                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                  : 'bg-sky-50 text-sky-700 border-sky-200'
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                entry.isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
                               }`}
                             >
-                              {isAdminOrigin ? 'Activé par Admin' : 'Payé / Auto'}
+                              {entry.statusLabel}
                             </span>
                           </div>
                           <p className="text-xs font-mono-num font-semibold text-slate-700">
@@ -3423,21 +3678,36 @@ export default function Admin({
                           </p>
                         </div>
 
-                        <div className="shrink-0">
-                          <span
-                            className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
-                              entry.isActive
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                            }`}
-                          >
-                            {entry.statusLabel}
-                          </span>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUserDetailModalUser(entry.user)}
+                          className="min-h-[38px] px-4 rounded-xl bg-[#5B2E91] hover:bg-[#4A227A] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Voir</span>
+                        </button>
                       </div>
 
-                      {/* Détails requis : Date d'activation, Activé par, Raison, Durée */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-2xl bg-[#faf9fd] border border-slate-100 p-3.5 text-xs">
+                      {/* Ligne synthétique : Pays | Niveau VIP | Date d'activation | Origine */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-2xl bg-[#faf9fd] border border-slate-100 p-3 text-xs">
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                            Pays
+                          </span>
+                          <span className="font-bold text-slate-800">
+                            {entry.flag} {entry.countryName}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                            Niveau VIP
+                          </span>
+                          <span className="font-bold text-[#5B2E91]">
+                            {entry.vipDisplay}
+                          </span>
+                        </div>
+
                         <div>
                           <span className="text-[10px] font-semibold uppercase text-slate-500 block">
                             Date d&apos;activation
@@ -3449,36 +3719,16 @@ export default function Admin({
 
                         <div>
                           <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                            Durée
+                            {isAdminOrigin ? 'Activé par' : 'Origine'}
                           </span>
-                          <span className="font-bold text-slate-900">
-                            {entry.durationLabel}
-                          </span>
-                        </div>
-
-                        <div>
-                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                            Activé par
-                          </span>
-                          <span className="font-bold text-[#5B2E91]">
+                          <span
+                            className={`font-bold ${
+                              isAdminOrigin ? 'text-amber-700' : 'text-sky-700'
+                            }`}
+                          >
                             {entry.activatedByLabel}
                           </span>
                         </div>
-
-                        <div>
-                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                            Raison
-                          </span>
-                          <span className="font-semibold text-slate-800">
-                            {entry.reason}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-end">
-                        <span className="text-[11px] font-bold text-[#5B2E91]">
-                          Ouvrir la fiche &amp; Historique VIP →
-                        </span>
                       </div>
                     </article>
                   );

@@ -484,42 +484,11 @@ export async function completeSasPayTransactionOnce({
 
     const finalCreditAmount = Number(existingTx.amount || amountNumeric || 0);
 
-    // 1. Tenter la fonction SQL atomique credit_deposit_atomic (verrou FOR UPDATE + ajout atomique)
-    for (const rpcStatus of ['success', 'validé']) {
-      const { data: rpcData, error: rpcErr } = await dbClient.rpc('credit_deposit_atomic', {
-        p_transaction_id: existingTx.id,
-        p_new_status: rpcStatus,
-        p_external_payment_id: paymentId || null,
-        p_fallback_amount: finalCreditAmount,
-      });
-
-      if (!rpcErr && rpcData && typeof rpcData === 'object' && rpcData.ok === true) {
-        return {
-          alreadyCompleted: Boolean(rpcData.already_processed),
-          transactionId: existingTx.id,
-          creditedAmount: Number(rpcData.credited_amount || 0),
-          newBalance:
-            rpcData.new_balance !== undefined && rpcData.new_balance !== null
-              ? Number(rpcData.new_balance)
-              : null,
-        };
-      }
-
-      if (
-        rpcErr &&
-        rpcStatus === 'success' &&
-        (rpcErr.code === '23514' || /transactions_status_check/i.test(rpcErr.message || ''))
-      ) {
-        continue;
-      }
-      break;
-    }
-
-    // 2. Repli atomique si la fonction RPC SQL n'est pas encore déployée
     let updatedRow = null;
-    for (const targetStatus of ['success', 'validé', 'completed']) {
+    for (const targetStatus of ['success', 'validé']) {
       const updPayload = {
         status: targetStatus,
+        statut: targetStatus,
         net_amount: finalCreditAmount > 0 ? finalCreditAmount : existingTx.net_amount,
         saspay_payment_id: paymentId || existingTx.saspay_payment_id || null,
         receipt_ref: existingTx.receipt_ref || paymentId || sessionId || null,
@@ -530,20 +499,18 @@ export async function completeSasPayTransactionOnce({
         .from('transactions')
         .update(updPayload)
         .eq('id', existingTx.id)
-        .in('status', ['pending', 'en_attente'])
+        .in('status', ['pending', 'en_attente', 'PENDING', 'EN_ATTENTE'])
         .select('*')
         .maybeSingle();
 
-      if (
-        updRes.error &&
-        /Could not find the 'reference'/i.test(updRes.error.message || '')
-      ) {
+      if (updRes.error) {
         delete updPayload.reference;
+        delete updPayload.statut;
         updRes = await dbClient
           .from('transactions')
           .update(updPayload)
           .eq('id', existingTx.id)
-          .in('status', ['pending', 'en_attente'])
+          .in('status', ['pending', 'en_attente', 'PENDING', 'EN_ATTENTE'])
           .select('*')
           .maybeSingle();
       }
@@ -571,16 +538,11 @@ export async function completeSasPayTransactionOnce({
     }
 
     const creditAmount = Number(updatedRow.net_amount || updatedRow.amount || amountNumeric || 0);
-    let newBalance = null;
-    if (creditAmount > 0 && updatedRow.user_id) {
-      newBalance = await creditUserWallet(dbClient, updatedRow.user_id, creditAmount);
-    }
-
     return {
       alreadyCompleted: false,
       transactionId: updatedRow.id,
       creditedAmount: creditAmount,
-      newBalance,
+      newBalance: null,
     };
   }
 
@@ -589,7 +551,7 @@ export async function completeSasPayTransactionOnce({
   }
 
   let insertedRow = null;
-  for (const targetStatus of ['success', 'validé', 'completed']) {
+  for (const targetStatus of ['success', 'validé']) {
     const insertObj = {
       user_id: userId,
       plan_id: planId,
@@ -601,14 +563,16 @@ export async function completeSasPayTransactionOnce({
       saspay_session_id: sessionId || null,
       saspay_payment_id: paymentId || null,
       status: targetStatus,
+      statut: targetStatus,
       receipt_ref: paymentId || sessionId || null,
       reference: paymentId || sessionId || null,
       description: 'Recharge Mobile Money via SasPay',
     };
 
     let insRes = await dbClient.from('transactions').insert(insertObj).select().maybeSingle();
-    if (insRes.error && /Could not find the 'reference'/i.test(insRes.error.message || '')) {
+    if (insRes.error) {
       delete insertObj.reference;
+      delete insertObj.statut;
       insRes = await dbClient.from('transactions').insert(insertObj).select().maybeSingle();
     }
 
@@ -629,16 +593,11 @@ export async function completeSasPayTransactionOnce({
     throw insRes.error;
   }
 
-  let newBalance = null;
-  if (insertedRow) {
-    newBalance = await creditUserWallet(dbClient, userId, amountNumeric);
-  }
-
   return {
     alreadyCompleted: false,
     transactionId: insertedRow?.id || null,
     creditedAmount: amountNumeric,
-    newBalance,
+    newBalance: null,
   };
 }
 

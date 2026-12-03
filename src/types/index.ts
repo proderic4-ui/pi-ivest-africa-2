@@ -53,6 +53,9 @@ export interface Profile {
   vip_activation_reason?: string | null;
   vip_activated_at?: string | null;
   vip_duration_label?: string | null;
+  vip_active_par_admin?: boolean | null;
+  vip_active_le?: string | null;
+  vip_active_par_nom?: string | null;
   is_admin: boolean;
   role?: string | null;
   invitation_code: string | null;
@@ -86,6 +89,9 @@ export interface UserPlan {
   vip_activation_reason?: string | null;
   vip_activated_at?: string | null;
   vip_duration_label?: string | null;
+  vip_active_par_admin?: boolean | null;
+  vip_active_le?: string | null;
+  vip_active_par_nom?: string | null;
   created_at: string;
 }
 

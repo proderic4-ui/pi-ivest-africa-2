@@ -286,41 +286,12 @@ export async function validateAndCreditTransaction({
 }) {
   const creditAmount = Number(existingTx.amount || fallbackAmount || 0);
 
-  // 1. Appel atomique PostgreSQL : verrou FOR UPDATE + status = 'success' + solde = solde + montant
-  for (const rpcStatus of ['success', 'validé']) {
-    const { data: rpcData, error: rpcErr } = await dbClient.rpc('credit_deposit_atomic', {
-      p_transaction_id: existingTx.id,
-      p_new_status: rpcStatus,
-      p_external_payment_id: externalPaymentId || null,
-      p_fallback_amount: creditAmount,
-    });
-
-    if (!rpcErr && rpcData && typeof rpcData === 'object' && rpcData.ok === true) {
-      return {
-        alreadyProcessed: Boolean(rpcData.already_processed),
-        creditedAmount: Number(rpcData.credited_amount || 0),
-        newBalance:
-          rpcData.new_balance !== undefined && rpcData.new_balance !== null
-            ? Number(rpcData.new_balance)
-            : null,
-      };
-    }
-
-    if (
-      rpcErr &&
-      rpcStatus === 'success' &&
-      (rpcErr.code === '23514' || /transactions_status_check/i.test(rpcErr.message || ''))
-    ) {
-      continue;
-    }
-    break;
-  }
-
-  // 2. Repli atomique conditionnel si la fonction RPC SQL n'a pas encore été exécutée dans Supabase
+  // Mettre uniquement la transaction à 'success' / 'validé'. Le trigger Supabase trigger_auto_credit se charge du solde.
   let updatedRow = null;
-  for (const targetStatus of ['success', 'validé', 'completed']) {
+  for (const targetStatus of ['success', 'validé']) {
     const updatePayload = {
       status: targetStatus,
+      statut: targetStatus,
       net_amount: creditAmount > 0 ? creditAmount : existingTx.net_amount,
     };
     if (externalPaymentId) {
@@ -336,21 +307,22 @@ export async function validateAndCreditTransaction({
       .from('transactions')
       .update(updatePayload)
       .eq('id', existingTx.id)
-      .in('status', ['en_attente', 'pending'])
+      .in('status', ['en_attente', 'pending', 'EN_ATTENTE', 'PENDING'])
       .select('*')
       .maybeSingle();
 
     if (
       updRes.error &&
-      /Could not find the '(sonarapay_payment_id|saspay_payment_id)'/i.test(updRes.error.message || '')
+      /Could not find the '(sonarapay_payment_id|saspay_payment_id|statut)'/i.test(updRes.error.message || '')
     ) {
       delete updatePayload.sonarapay_payment_id;
       delete updatePayload.saspay_payment_id;
+      delete updatePayload.statut;
       updRes = await dbClient
         .from('transactions')
         .update(updatePayload)
         .eq('id', existingTx.id)
-        .in('status', ['en_attente', 'pending'])
+        .in('status', ['en_attente', 'pending', 'EN_ATTENTE', 'PENDING'])
         .select('*')
         .maybeSingle();
     }
@@ -375,12 +347,7 @@ export async function validateAndCreditTransaction({
   }
 
   const finalCredit = Number(updatedRow.amount || creditAmount || 0);
-  let newBalance = null;
-  if (finalCredit > 0 && updatedRow.user_id) {
-    newBalance = await creditUserWallet(dbClient, updatedRow.user_id, finalCredit);
-  }
-
-  return { alreadyProcessed: false, creditedAmount: finalCredit, newBalance };
+  return { alreadyProcessed: false, creditedAmount: finalCredit, newBalance: null };
 }
 
 export async function handleUnifiedWebhook(req, res, forcedProvider = null) {
