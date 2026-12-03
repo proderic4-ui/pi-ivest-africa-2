@@ -221,6 +221,97 @@ function getRankMedal(rank) {
   return null;
 }
 
+const VIP_DURATION_OPTIONS = [
+  { value: 7, label: '7 jours' },
+  { value: 30, label: '30 jours' },
+  { value: 90, label: '90 jours' },
+  { value: -1, label: 'À vie' },
+];
+
+const VIP_REASON_SUGGESTIONS = [
+  'Offert lancement',
+  'Gagnant concours',
+  'Correction bug',
+  'Partenaire VIP',
+];
+
+function getVipLevelInfo(planId, planName) {
+  const idLower = String(planId || '').toLowerCase();
+  const nameLower = String(planName || '').toLowerCase();
+  const idx = ALL_PRODUCT_PLANS.findIndex(
+    (p) =>
+      String(p.id).toLowerCase() === idLower ||
+      String(p.name).toLowerCase() === nameLower
+  );
+  if (idx >= 0) {
+    return {
+      levelLabel: `VIP ${idx + 1}`,
+      planName: ALL_PRODUCT_PLANS[idx].name,
+      displayLabel: `VIP ${idx + 1} (${ALL_PRODUCT_PLANS[idx].name})`,
+    };
+  }
+  const cleanName = String(planName || planId || 'VIP').trim();
+  const vipNumMatch = cleanName.match(/vip\s*(\d+)/i);
+  if (vipNumMatch) {
+    return {
+      levelLabel: `VIP ${vipNumMatch[1]}`,
+      planName: cleanName,
+      displayLabel: cleanName,
+    };
+  }
+  return {
+    levelLabel: cleanName || 'VIP',
+    planName: cleanName || 'VIP',
+    displayLabel: cleanName || 'VIP',
+  };
+}
+
+function getDurationLabelFromPlan(plan, fallbackProfile) {
+  const explicit = plan?.vip_duration_label || fallbackProfile?.vip_duration_label;
+  if (explicit && String(explicit).trim()) return String(explicit).trim();
+  const days = Number(plan?.duration_days ?? plan?.validity_days ?? 0);
+  if (days >= 36500) return 'À vie';
+  if (Number.isFinite(days) && days > 0) return `${days} jours`;
+  return 'Standard';
+}
+
+function getVipEntryStatus(plan, fallbackProfile) {
+  if (plan) {
+    if (plan.status === 'cancelled') {
+      return { label: 'Résilié', isActive: false };
+    }
+    if (plan.status === 'completed') {
+      return { label: 'Expiré', isActive: false };
+    }
+    if (plan.days_remaining !== undefined && plan.days_remaining !== null && Number(plan.days_remaining) <= 0) {
+      return { label: 'Expiré', isActive: false };
+    }
+    const days = Number(plan.duration_days ?? plan.validity_days ?? 0);
+    const isLifetime =
+      String(plan.vip_duration_label || '').toLowerCase() === 'à vie' || days >= 36500;
+    if (!isLifetime && days > 0) {
+      const activatedMs = new Date(plan.vip_activated_at || plan.created_at || 0).getTime();
+      if (Number.isFinite(activatedMs) && activatedMs > 0) {
+        const expiresMs = activatedMs + days * 86400000;
+        if (Date.now() > expiresMs) {
+          return { label: 'Expiré', isActive: false };
+        }
+      }
+    }
+    return { label: 'Actif', isActive: true };
+  }
+
+  const hasActiveFlag = Boolean(
+    fallbackProfile?.has_active_vip ||
+      fallbackProfile?.has_purchased ||
+      (fallbackProfile?.current_vip && fallbackProfile.current_vip !== 'Aucun') ||
+      (fallbackProfile?.vip_name && fallbackProfile.vip_name !== 'Aucun')
+  );
+  return hasActiveFlag
+    ? { label: 'Actif', isActive: true }
+    : { label: 'Expiré', isActive: false };
+}
+
 /**
  * @param {{
  *   currentProfile?: any,
@@ -263,6 +354,11 @@ export default function Admin({
   const [selectedSponsorEntry, setSelectedSponsorEntry] = useState(null);
   const [sponsorDetailShowAll, setSponsorDetailShowAll] = useState(false);
 
+  // Onglet Utilisateurs VIP & Fiche utilisateur (Historique VIP)
+  const [vipOriginFilter, setVipOriginFilter] = useState('all'); // 'all' | 'admin' | 'auto_paid'
+  const [vipSearch, setVipSearch] = useState('');
+  const [userDetailModalUser, setUserDetailModalUser] = useState(null);
+
   // Modales Actions Utilisateurs
   const [balanceModalUser, setBalanceModalUser] = useState(null);
   const [balanceDirection, setBalanceDirection] = useState('credit');
@@ -276,6 +372,8 @@ export default function Admin({
 
   const [vipModalUser, setVipModalUser] = useState(null);
   const [selectedVipOptionId, setSelectedVipOptionId] = useState(ADMIN_VIP_OPTIONS[0].id);
+  const [selectedVipDurationDays, setSelectedVipDurationDays] = useState(30);
+  const [vipActivationReason, setVipActivationReason] = useState('');
 
   const [deleteModalUser, setDeleteModalUser] = useState(null);
 
@@ -467,6 +565,13 @@ export default function Admin({
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'referrals' },
+        () => {
+          fetchAdminData({ silent: true });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'user_plans' },
         () => {
           fetchAdminData({ silent: true });
         }
@@ -1042,6 +1147,234 @@ export default function Admin({
     );
   }, [filteredLeaderboard]);
 
+  const resolvedAdminDisplayName = useMemo(() => {
+    if (!resolvedProfile) return 'Administrateur';
+    return (
+      resolvedProfile.full_name ||
+      resolvedProfile.name ||
+      (resolvedProfile.phone
+        ? `Admin (${formatDisplayPhone(resolvedProfile.phone, resolvedProfile.country)})`
+        : 'Administrateur')
+    );
+  }, [resolvedProfile]);
+
+  // Base complète des activations VIP (user_plans + repli anciens profils VIP sans user_plans)
+  const { allVipEntries, vipHistoryByUserId } = useMemo(() => {
+    const planTxsByUser = {};
+    for (const tx of transactions) {
+      if (!tx.user_id) continue;
+      if (tx.type === 'plan' || tx.type === 'investment') {
+        if (!planTxsByUser[tx.user_id]) planTxsByUser[tx.user_id] = [];
+        planTxsByUser[tx.user_id].push(tx);
+      }
+    }
+
+    const inferSource = (row, userObj, isFromPlan) => {
+      const rawSource = String(row?.vip_activated_by || '').toLowerCase().trim();
+      if (rawSource === 'admin' || rawSource === 'auto' || rawSource === 'paiement') {
+        return rawSource;
+      }
+
+      const userTxs = planTxsByUser[userObj?.id || row?.user_id] || [];
+      const rowId = row?.id ? String(row.id) : '';
+      const rowMs = new Date(row?.vip_activated_at || row?.created_at || 0).getTime() || 0;
+
+      const matchedTx = userTxs.find((tx) => {
+        const ref = String(tx.receipt_ref || '');
+        if (rowId && ref === `PLAN-ADMIN-${rowId}`) return true;
+        if (rowId && ref === `PLAN-${rowId}`) return true;
+        const txMs = new Date(tx.created_at || 0).getTime() || 0;
+        return isFromPlan && rowMs > 0 && Math.abs(txMs - rowMs) < 120000;
+      });
+
+      if (matchedTx) {
+        const ref = String(matchedTx.receipt_ref || '');
+        const title = String(matchedTx.title || '').toLowerCase();
+        if (ref.startsWith('PLAN-ADMIN-') || title.includes('administrateur')) {
+          return 'admin';
+        }
+        if (ref.startsWith('PLAN-') || title.startsWith('achat ')) {
+          return 'paiement';
+        }
+      }
+
+      // Pour les anciens VIP déjà en base dont l'origine est inconnue -> 'admin' pour ne pas les perdre
+      return 'admin';
+    };
+
+    const entries = [];
+    const usersWithPlanRows = new Set();
+
+    for (const plan of userPlans) {
+      const owner = usersById[plan.user_id];
+      if (!owner) continue;
+      usersWithPlanRows.add(plan.user_id);
+
+      const source = inferSource(plan, owner, true);
+      const levelInfo = getVipLevelInfo(plan.plan_id, plan.plan_name);
+      const ownerCountry = findCountryByInput(owner.country, owner.phone);
+      const countryName = owner.country || ownerCountry?.name || 'Zone XOF';
+      const displayName =
+        owner.full_name || owner.name || `Membre ${countryName}`;
+      const displayPhone = formatDisplayPhone(owner.phone || '', owner.country);
+      const activatedAt = plan.vip_activated_at || plan.created_at;
+      const activatedMs = new Date(activatedAt || 0).getTime() || 0;
+      const durationLabel = getDurationLabelFromPlan(plan, owner);
+      const statusInfo = getVipEntryStatus(plan, owner);
+
+      const activatedByLabel =
+        source === 'admin'
+          ? plan.vip_activated_by_admin_name ||
+            owner.vip_activated_by_admin_name ||
+            'Administrateur (historique)'
+          : source === 'paiement'
+          ? 'Paiement utilisateur'
+          : 'Automatique';
+
+      const reasonLabel =
+        plan.vip_activation_reason ||
+        (source === 'admin'
+          ? owner.vip_activation_reason || 'Activation historique'
+          : 'Achat direct utilisateur');
+
+      entries.push({
+        entryId: `plan_${plan.id}`,
+        userId: owner.id,
+        user: owner,
+        plan,
+        displayName,
+        displayPhone,
+        rawPhone: String(owner.phone || ''),
+        flag: ownerCountry?.flag || '🌍',
+        countryName,
+        vipLevel: levelInfo.levelLabel,
+        vipPlanName: levelInfo.planName,
+        vipDisplay: levelInfo.displayLabel,
+        activatedAt,
+        activatedMs,
+        activatedBySource: source,
+        activatedByAdminId: plan.vip_activated_by_admin_id || owner.vip_activated_by_admin_id || null,
+        activatedByLabel,
+        reason: reasonLabel,
+        durationLabel,
+        statusLabel: statusInfo.label,
+        isActive: statusInfo.isActive,
+      });
+    }
+
+    // Repli pour anciens comptes ayant VIP sur `profiles` sans ligne dans `user_plans`
+    for (const u of users) {
+      if (usersWithPlanRows.has(u.id)) continue;
+      const vipText = String(u.current_vip || u.vip_name || '').trim();
+      const hasVipFlag = Boolean(
+        u.has_purchased || u.has_active_vip || (vipText && vipText !== 'Aucun')
+      );
+      if (!hasVipFlag) continue;
+
+      const source = inferSource(u, u, false);
+      const levelInfo = getVipLevelInfo(null, vipText || 'VIP 1');
+      const ownerCountry = findCountryByInput(u.country, u.phone);
+      const countryName = u.country || ownerCountry?.name || 'Zone XOF';
+      const displayName = u.full_name || u.name || `Membre ${countryName}`;
+      const displayPhone = formatDisplayPhone(u.phone || '', u.country);
+      const activatedAt = u.vip_activated_at || u.created_at;
+      const activatedMs = new Date(activatedAt || 0).getTime() || 0;
+      const durationLabel = getDurationLabelFromPlan(null, u);
+      const statusInfo = getVipEntryStatus(null, u);
+
+      const activatedByLabel =
+        source === 'admin'
+          ? u.vip_activated_by_admin_name || 'Administrateur (historique)'
+          : source === 'paiement'
+          ? 'Paiement utilisateur'
+          : 'Automatique';
+
+      const reasonLabel =
+        u.vip_activation_reason ||
+        (source === 'admin' ? 'Activation historique' : 'Achat direct utilisateur');
+
+      entries.push({
+        entryId: `profile_${u.id}`,
+        userId: u.id,
+        user: u,
+        plan: null,
+        displayName,
+        displayPhone,
+        rawPhone: String(u.phone || ''),
+        flag: ownerCountry?.flag || '🌍',
+        countryName,
+        vipLevel: levelInfo.levelLabel,
+        vipPlanName: levelInfo.planName,
+        vipDisplay: levelInfo.displayLabel,
+        activatedAt,
+        activatedMs,
+        activatedBySource: source,
+        activatedByAdminId: u.vip_activated_by_admin_id || null,
+        activatedByLabel,
+        reason: reasonLabel,
+        durationLabel,
+        statusLabel: statusInfo.label,
+        isActive: statusInfo.isActive,
+      });
+    }
+
+    entries.sort((a, b) => b.activatedMs - a.activatedMs);
+
+    const historyMap = {};
+    for (const entry of entries) {
+      if (!historyMap[entry.userId]) historyMap[entry.userId] = [];
+      historyMap[entry.userId].push(entry);
+    }
+
+    return { allVipEntries: entries, vipHistoryByUserId: historyMap };
+  }, [userPlans, users, usersById, transactions]);
+
+  const adminManualVipEntries = useMemo(
+    () => allVipEntries.filter((entry) => entry.activatedBySource === 'admin'),
+    [allVipEntries]
+  );
+
+  const paidOrAutoVipEntries = useMemo(
+    () =>
+      allVipEntries.filter(
+        (entry) =>
+          entry.activatedBySource === 'paiement' || entry.activatedBySource === 'auto'
+      ),
+    [allVipEntries]
+  );
+
+  const filteredVipEntries = useMemo(() => {
+    const base =
+      vipOriginFilter === 'admin'
+        ? adminManualVipEntries
+        : vipOriginFilter === 'auto_paid'
+        ? paidOrAutoVipEntries
+        : allVipEntries;
+
+    const q = vipSearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    if (!q) return base;
+
+    return base.filter((entry) => {
+      return (
+        entry.displayName.toLowerCase().includes(q) ||
+        entry.displayPhone.toLowerCase().includes(q) ||
+        entry.rawPhone.toLowerCase().includes(q) ||
+        (qDigits.length >= 2 && entry.rawPhone.replace(/\D/g, '').includes(qDigits)) ||
+        entry.countryName.toLowerCase().includes(q) ||
+        entry.vipDisplay.toLowerCase().includes(q) ||
+        entry.reason.toLowerCase().includes(q) ||
+        entry.activatedByLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    allVipEntries,
+    adminManualVipEntries,
+    paidOrAutoVipEntries,
+    vipOriginFilter,
+    vipSearch,
+  ]);
+
   // Son, vibration et titre de l'onglet dès qu'un nouveau retrait arrive
   useEffect(() => {
     if (!isAdminAuthorized) return;
@@ -1236,6 +1569,13 @@ export default function Admin({
     await handleAdminResetPassword(passwordModalUser.id, newPasswordInput);
   };
 
+  const handleOpenActivateVipModal = (targetUser) => {
+    setVipModalUser(targetUser);
+    setSelectedVipOptionId(ADMIN_VIP_OPTIONS[0].id);
+    setSelectedVipDurationDays(30);
+    setVipActivationReason('');
+  };
+
   const handleConfirmActivateVip = async (e) => {
     e.preventDefault();
     if (!vipModalUser) return;
@@ -1243,9 +1583,20 @@ export default function Admin({
     const chosen = ADMIN_VIP_OPTIONS.find((opt) => opt.id === selectedVipOptionId);
     if (!chosen) return;
 
+    const cleanReason = vipActivationReason.trim();
+    if (!cleanReason) {
+      notifyError("Veuillez saisir la raison de l'activation VIP.");
+      return;
+    }
+
     setBusyKey(`vip_add_${vipModalUser.id}`);
     try {
-      const res = await adminActivateVipPlanRpc(supabase, vipModalUser.id, chosen.id);
+      const res = await adminActivateVipPlanRpc(supabase, vipModalUser.id, chosen.id, {
+        durationDays: selectedVipDurationDays,
+        reason: cleanReason,
+        adminId: resolvedProfile?.id || null,
+        adminName: resolvedAdminDisplayName,
+      });
       if (!res.success) {
         notifyError(res.error || "Erreur lors de l'activation du plan VIP.");
         return;
@@ -1258,8 +1609,13 @@ export default function Admin({
         await onRefreshCurrentUser();
       }
 
-      notifySuccess(`${chosen.plan_name} activé pour ${formatDisplayPhone(vipModalUser.phone)}.`);
+      const durationText =
+        selectedVipDurationDays <= 0 ? 'À vie' : `${selectedVipDurationDays} jours`;
+      notifySuccess(
+        `${chosen.plan_name} activé (${durationText}) pour ${formatDisplayPhone(vipModalUser.phone)}.`
+      );
       setVipModalUser(null);
+      setVipActivationReason('');
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Erreur activation VIP.');
     } finally {
@@ -1270,15 +1626,12 @@ export default function Admin({
   const handleCancelVipForUser = async (targetUser) => {
     setBusyKey(`vip_cancel_${targetUser.id}`);
     try {
+      // Conserver l'historique VIP : marquer uniquement les plans actifs comme 'cancelled' sans les supprimer
       await supabase
         .from('user_plans')
         .update({ status: 'cancelled' })
-        .eq('user_id', targetUser.id);
-
-      await supabase
-        .from('user_plans')
-        .delete()
-        .eq('user_id', targetUser.id);
+        .eq('user_id', targetUser.id)
+        .eq('status', 'active');
 
       const { error: updateErr } = await updateProfileVipResilient(supabase, targetUser.id, {
         isVipActive: false,
@@ -1657,6 +2010,8 @@ export default function Admin({
       ? 'Tableau de bord'
       : activeSection === 'users'
       ? 'Utilisateurs'
+      : activeSection === 'vip_users'
+      ? 'Utilisateurs VIP'
       : activeSection === 'leaderboard'
       ? 'Classement Parrainage'
       : 'Demandes de retrait';
@@ -1919,6 +2274,33 @@ export default function Admin({
                 <button
                   type="button"
                   onClick={() => {
+                    setActiveSection('vip_users');
+                    setDrawerOpen(false);
+                  }}
+                  className={`w-full px-3.5 py-3 rounded-xl text-xs font-semibold flex items-center justify-between transition ${
+                    activeSection === 'vip_users'
+                      ? 'bg-[#5B2E91] text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Crown className="w-4 h-4 shrink-0" />
+                    <span>Utilisateurs VIP</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      activeSection === 'vip_users'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-purple-50 text-[#5B2E91] border border-purple-200'
+                    }`}
+                  >
+                    {allVipEntries.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     setActiveSection('leaderboard');
                     setDrawerOpen(false);
                   }}
@@ -2003,13 +2385,14 @@ export default function Admin({
           </button>
         )}
 
-        {/* Sélecteur rapide mobile en plus du Drawer — Demandes de retrait & Top Inviteurs */}
-        <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {/* Sélecteur rapide mobile en plus du Drawer */}
+        <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {[
             { key: 'withdrawals', label: `Retraits (${pendingWithdrawals.length})` },
+            { key: 'vip_users', label: `Utilisateurs VIP (${allVipEntries.length})` },
             { key: 'leaderboard', label: 'Top Inviteurs' },
-            { key: 'dashboard', label: 'Tableau de bord' },
             { key: 'users', label: `Utilisateurs (${users.length})` },
+            { key: 'dashboard', label: 'Tableau de bord' },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -2071,9 +2454,9 @@ export default function Admin({
               <div
                 role="button"
                 tabIndex={0}
-                onClick={() => setActiveSection('users')}
+                onClick={() => setActiveSection('vip_users')}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') setActiveSection('users');
+                  if (e.key === 'Enter' || e.key === ' ') setActiveSection('vip_users');
                 }}
                 className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-center justify-between cursor-pointer hover:border-amber-200 transition"
               >
@@ -2366,10 +2749,7 @@ export default function Admin({
 
                         <button
                           type="button"
-                          onClick={() => {
-                            setVipModalUser(u);
-                            setSelectedVipOptionId(ADMIN_VIP_OPTIONS[0].id);
-                          }}
+                          onClick={() => handleOpenActivateVipModal(u)}
                           className="px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold flex items-center justify-center gap-1.5 transition"
                         >
                           <Crown className="w-3.5 h-3.5 shrink-0" />
@@ -2392,9 +2772,20 @@ export default function Admin({
 
                         <button
                           type="button"
+                          onClick={() => setUserDetailModalUser(u)}
+                          className="px-3 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Fiche &amp; Historique VIP ({(vipHistoryByUserId[u.id] || []).length})
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={resolvedProfile?.id === u.id}
                           onClick={() => setDeleteModalUser(u)}
-                          className="bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border border-red-200 p-2 rounded-xl transition flex items-center justify-center space-x-1.5 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="col-span-2 sm:col-span-3 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border border-red-200 p-2.5 rounded-xl transition flex items-center justify-center space-x-1.5 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                           title={
                             resolvedProfile?.id === u.id
                               ? 'Compte administrateur actif'
@@ -2402,7 +2793,7 @@ export default function Admin({
                           }
                         >
                           <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Supprimer</span>
+                          <span>Supprimer ce compte</span>
                         </button>
                       </div>
                     </article>
@@ -2901,6 +3292,201 @@ export default function Admin({
             )}
           </div>
         )}
+
+        {/* ================================================================ */}
+        {/* VUE 5 : UTILISATEURS VIP (FILTRES ADMIN vs PAYÉS / AUTO)         */}
+        {/* ================================================================ */}
+        {activeSection === 'vip_users' && (
+          <div className="space-y-4">
+            <section className="bg-white rounded-3xl border border-slate-100 shadow-sm p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Crown className="w-5 h-5 text-[#F5A623] shrink-0" />
+                    <h1 className="text-xl font-serif font-bold text-slate-900">
+                      Utilisateurs VIP
+                    </h1>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Séparation claire entre les VIP que vous avez activés manuellement et les VIP payés / automatiques.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-purple-50 border border-purple-200 px-3.5 py-2.5 text-xs font-extrabold text-[#5B2E91] shrink-0">
+                  Tu as activé{' '}
+                  <span className="font-mono-num text-sm text-[#F5A623] bg-[#5B2E91] px-2 py-0.5 rounded-full mx-0.5">
+                    {adminManualVipEntries.length}
+                  </span>{' '}
+                  VIP manuellement
+                </div>
+              </div>
+
+              {/* 3 Boutons Filtres */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {[
+                  {
+                    key: 'all',
+                    label: `Tous les VIP (${allVipEntries.length})`,
+                  },
+                  {
+                    key: 'admin',
+                    label: `VIP activés par moi (${adminManualVipEntries.length})`,
+                  },
+                  {
+                    key: 'auto_paid',
+                    label: `VIP payés / auto (${paidOrAutoVipEntries.length})`,
+                  },
+                ].map((pill) => {
+                  const active = vipOriginFilter === pill.key;
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      onClick={() => setVipOriginFilter(pill.key)}
+                      className={`px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition shrink-0 ${
+                        active
+                          ? 'bg-[#5B2E91] text-white shadow-sm'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Barre de recherche VIP */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#5B2E91] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={vipSearch}
+                  onChange={(e) => setVipSearch(e.target.value)}
+                  placeholder="Rechercher par nom, téléphone, niveau VIP ou raison..."
+                  className="w-full min-h-[46px] pl-11 pr-4 rounded-2xl bg-[#f4f3f8] border border-slate-200 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#5B2E91]"
+                />
+              </div>
+            </section>
+
+            {/* Liste des VIP filtrés */}
+            {loading ? (
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-8 text-center text-xs text-slate-500">
+                Chargement des abonnements VIP...
+              </div>
+            ) : filteredVipEntries.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-10 text-center space-y-2.5">
+                <Crown className="w-9 h-9 text-[#F5A623]/60 mx-auto" />
+                <p className="text-sm font-semibold text-slate-700">
+                  Aucun VIP trouvé dans cette catégorie.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredVipEntries.map((entry) => {
+                  const isAdminOrigin = entry.activatedBySource === 'admin';
+                  return (
+                    <article
+                      key={entry.entryId}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setUserDetailModalUser(entry.user)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setUserDetailModalUser(entry.user);
+                        }
+                      }}
+                      className="bg-white rounded-3xl border border-slate-100 hover:border-[#5B2E91]/40 shadow-sm hover:shadow-md p-4 sm:p-5 space-y-3.5 cursor-pointer transition"
+                    >
+                      {/* En-tête : Nom + Téléphone + Pays, Niveau VIP, Statut Actif/Expiré */}
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-sm font-extrabold text-slate-900 truncate">
+                              {entry.flag} {entry.displayName}
+                            </p>
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-purple-50 text-[#5B2E91] border border-purple-200">
+                              {entry.vipDisplay}
+                            </span>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                isAdminOrigin
+                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                  : 'bg-sky-50 text-sky-700 border-sky-200'
+                              }`}
+                            >
+                              {isAdminOrigin ? 'Activé par Admin' : 'Payé / Auto'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-mono-num font-semibold text-slate-700">
+                            {entry.displayPhone} · {entry.flag} {entry.countryName}
+                          </p>
+                        </div>
+
+                        <div className="shrink-0">
+                          <span
+                            className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
+                              entry.isActive
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {entry.statusLabel}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Détails requis : Date d'activation, Activé par, Raison, Durée */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-2xl bg-[#faf9fd] border border-slate-100 p-3.5 text-xs">
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                            Date d&apos;activation
+                          </span>
+                          <span className="font-mono-num font-bold text-slate-800">
+                            {formatDateTimeFR(entry.activatedAt)}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                            Durée
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            {entry.durationLabel}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                            Activé par
+                          </span>
+                          <span className="font-bold text-[#5B2E91]">
+                            {entry.activatedByLabel}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                            Raison
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {entry.reason}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end">
+                        <span className="text-[11px] font-bold text-[#5B2E91]">
+                          Ouvrir la fiche &amp; Historique VIP →
+                        </span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       {/* ================================================================== */}
@@ -3084,7 +3670,7 @@ export default function Admin({
       )}
 
       {/* ================================================================== */}
-      {/* POP-UP 3 : ACTIVER VIP (VIP 1 / VIP 2 / VIP 3 / ...)               */}
+      {/* POP-UP 3 : ACTIVER VIP (NIVEAU + DURÉE + RAISON OBLIGATOIRE)       */}
       {/* ================================================================== */}
       {vipModalUser && (
         <div
@@ -3095,7 +3681,7 @@ export default function Admin({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[88vh] flex flex-col bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-md max-h-[90vh] flex flex-col bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between shrink-0">
               <h3 className="text-lg font-serif font-bold text-slate-900">
@@ -3111,52 +3697,123 @@ export default function Admin({
               </button>
             </div>
 
-            <div className="rounded-2xl bg-[#f4f3f8] p-3 text-xs text-slate-600 shrink-0">
-              Attribution manuelle pour :{' '}
-              <span className="font-mono-num font-bold text-[#5B2E91]">
-                {formatDisplayPhone(vipModalUser.phone)}
-              </span>
+            <div className="rounded-2xl bg-[#f4f3f8] p-3 text-xs text-slate-600 space-y-1 shrink-0">
+              <p>
+                Utilisateur :{' '}
+                <span className="font-mono-num font-bold text-[#5B2E91]">
+                  {formatDisplayPhone(vipModalUser.phone)}
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Activé par :{' '}
+                <strong className="text-slate-800">{resolvedAdminDisplayName}</strong> (date et heure enregistrées automatiquement)
+              </p>
             </div>
 
             <form
               onSubmit={handleConfirmActivateVip}
-              className="space-y-3 overflow-y-auto pr-1 flex-1"
+              className="space-y-4 overflow-y-auto pr-1 flex-1"
             >
-              <div className="space-y-2.5 max-h-[48vh] overflow-y-auto pr-0.5">
-                {ADMIN_VIP_OPTIONS.map((opt) => {
-                  const selected = selectedVipOptionId === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setSelectedVipOptionId(opt.id)}
-                      className={`w-full p-3.5 rounded-2xl border text-left flex items-center justify-between transition ${
-                        selected
-                          ? 'bg-purple-50 border-[#5B2E91] shadow-2xs'
-                          : 'bg-white border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div>
-                        <p className="text-xs font-extrabold text-slate-900">
-                          {opt.label} — {opt.plan_name}
-                        </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          +{formatXOF(opt.daily_income)}/jour · {opt.duration_days} jours
-                        </p>
-                      </div>
-                      <Crown
-                        className={`w-5 h-5 shrink-0 ${
-                          selected ? 'text-[#F5A623]' : 'text-slate-300'
+              {/* 1. Niveau VIP */}
+              <div>
+                <p className="text-xs font-bold text-slate-800 mb-2">
+                  1. Niveau VIP
+                </p>
+                <div className="space-y-2 max-h-[28vh] overflow-y-auto pr-0.5">
+                  {ADMIN_VIP_OPTIONS.map((opt) => {
+                    const selected = selectedVipOptionId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSelectedVipOptionId(opt.id)}
+                        className={`w-full p-3 rounded-2xl border text-left flex items-center justify-between transition ${
+                          selected
+                            ? 'bg-purple-50 border-[#5B2E91] shadow-2xs'
+                            : 'bg-white border-slate-200 hover:bg-slate-50'
                         }`}
-                      />
+                      >
+                        <div>
+                          <p className="text-xs font-extrabold text-slate-900">
+                            {opt.label} — {opt.plan_name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            +{formatXOF(opt.daily_income)}/jour
+                          </p>
+                        </div>
+                        <Crown
+                          className={`w-4 h-4 shrink-0 ${
+                            selected ? 'text-[#F5A623]' : 'text-slate-300'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Durée */}
+              <div>
+                <p className="text-xs font-bold text-slate-800 mb-2">
+                  2. Durée
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {VIP_DURATION_OPTIONS.map((dur) => {
+                    const active = selectedVipDurationDays === dur.value;
+                    return (
+                      <button
+                        key={dur.value}
+                        type="button"
+                        onClick={() => setSelectedVipDurationDays(dur.value)}
+                        className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition ${
+                          active
+                            ? 'bg-[#5B2E91] text-white border-[#5B2E91] shadow-xs'
+                            : 'bg-[#f4f3f8] text-slate-700 border-slate-200 hover:border-[#5B2E91]/40'
+                        }`}
+                      >
+                        {dur.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Raison (obligatoire) */}
+              <div>
+                <label
+                  htmlFor="vip-activation-reason"
+                  className="block text-xs font-bold text-slate-800 mb-1.5"
+                >
+                  3. Raison de l&apos;activation <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="vip-activation-reason"
+                  type="text"
+                  required
+                  value={vipActivationReason}
+                  onChange={(e) => setVipActivationReason(e.target.value)}
+                  placeholder='Ex: Offert lancement, Gagnant concours, Correction bug...'
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#f4f3f8] border border-slate-200 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#5B2E91]"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {VIP_REASON_SUGGESTIONS.map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      onClick={() => setVipActivationReason(suggestion)}
+                      className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-purple-50 text-slate-700 hover:text-[#5B2E91] text-[11px] font-semibold transition"
+                    >
+                      {suggestion}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
 
               <button
                 type="submit"
-                disabled={busyKey === `vip_add_${vipModalUser.id}`}
+                disabled={
+                  busyKey === `vip_add_${vipModalUser.id}` || !vipActivationReason.trim()
+                }
                 className="w-full py-3.5 rounded-xl bg-[#5B2E91] hover:bg-[#4A227A] text-white font-bold text-sm transition disabled:opacity-50"
               >
                 {busyKey === `vip_add_${vipModalUser.id}`
@@ -3684,6 +4341,204 @@ export default function Admin({
                       </div>
                     </div>
                   ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ================================================================== */}
+      {/* POP-UP 7 : FICHE UTILISATEUR + SECTION HISTORIQUE VIP              */}
+      {/* ================================================================== */}
+      {userDetailModalUser && (() => {
+        const liveUser = usersById[userDetailModalUser.id] || userDetailModalUser;
+        const uCountry = findCountryByInput(liveUser.country, liveUser.phone);
+        const countryName = liveUser.country || uCountry?.name || 'Zone XOF';
+        const displayName = liveUser.full_name || liveUser.name || `Membre ${countryName}`;
+        const displayPhone = formatDisplayPhone(liveUser.phone || '', liveUser.country);
+        const currentVipLabel = getUserVipLabel(liveUser);
+        const userVipHistory = vipHistoryByUserId[liveUser.id] || [];
+
+        return (
+          <div
+            onClick={() => setUserDetailModalUser(null)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-detail-vip-history-title"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden"
+            >
+              {/* En-tête fiche utilisateur */}
+              <div className="bg-gradient-to-r from-[#5B2E91] to-[#7438B8] text-white p-5 space-y-3 shrink-0">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3
+                        id="user-detail-vip-history-title"
+                        className="text-lg font-serif font-bold"
+                      >
+                        {uCountry?.flag || '🌍'} {displayName}
+                      </h3>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#F5A623] text-[#1a0933] text-[11px] font-extrabold">
+                        VIP : {currentVipLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs text-purple-100 mt-1 font-mono-num">
+                      {displayPhone} · {countryName} · Inscrit le{' '}
+                      {formatDateTimeFR(liveUser.created_at)}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setUserDetailModalUser(null)}
+                    className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                      Solde actuel
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num mt-0.5">
+                      {formatXOF(getUserBalance(liveUser))}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                      Code parrain
+                    </p>
+                    <p className="text-sm font-extrabold font-mono-num text-[#F5A623] mt-0.5">
+                      {resolveUserInviteCode(liveUser)}
+                    </p>
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 rounded-2xl bg-white/10 border border-white/15 p-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] text-purple-200 uppercase font-semibold">
+                        Activations VIP
+                      </p>
+                      <p className="text-sm font-extrabold font-mono-num mt-0.5">
+                        {userVipHistory.length}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenActivateVipModal(liveUser)}
+                      className="px-3 py-1.5 rounded-xl bg-[#F5A623] hover:brightness-105 text-[#1a0933] text-[11px] font-extrabold shrink-0 transition"
+                    >
+                      + Activer VIP
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Section Historique VIP */}
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3 bg-white">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Crown className="w-4 h-4 text-[#F5A623]" />
+                    <h4 className="text-sm font-extrabold text-slate-900">
+                      Historique VIP ({userVipHistory.length})
+                    </h4>
+                  </div>
+                  {currentVipLabel !== 'Aucun' && (
+                    <button
+                      type="button"
+                      disabled={busyKey === `vip_cancel_${liveUser.id}`}
+                      onClick={() => handleCancelVipForUser(liveUser)}
+                      className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold transition disabled:opacity-50"
+                    >
+                      {busyKey === `vip_cancel_${liveUser.id}`
+                        ? 'Résiliation...'
+                        : 'Résilier VIP actif'}
+                    </button>
+                  )}
+                </div>
+
+                {userVipHistory.length === 0 ? (
+                  <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center space-y-2">
+                    <Crown className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-600">
+                      Aucune activation VIP enregistrée pour cet utilisateur.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {userVipHistory.map((item) => {
+                      const isAdminAct = item.activatedBySource === 'admin';
+                      return (
+                        <div
+                          key={item.entryId}
+                          className="rounded-2xl border border-slate-100 bg-[#faf9fd] p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2.5 py-0.5 rounded-full bg-purple-50 text-[#5B2E91] border border-purple-200 text-xs font-extrabold">
+                                {item.vipDisplay}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isAdminAct
+                                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                    : 'bg-sky-50 text-sky-700 border-sky-200'
+                                }`}
+                              >
+                                {isAdminAct ? 'Manuel (Admin)' : 'Payé / Auto'}
+                              </span>
+                              <span className="text-[11px] font-semibold text-slate-600">
+                                Durée : {item.durationLabel}
+                              </span>
+                            </div>
+
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                item.isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {item.statusLabel}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1 border-t border-slate-200/70">
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Qui a activé
+                              </span>
+                              <span className="font-bold text-[#5B2E91]">
+                                {item.activatedByLabel}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Quand
+                              </span>
+                              <span className="font-mono-num font-semibold text-slate-800">
+                                {formatDateTimeFR(item.activatedAt)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Raison
+                              </span>
+                              <span className="font-semibold text-slate-800">
+                                {item.reason}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>

@@ -34,6 +34,12 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS sponsor_id uuid;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS sponsor_l2_id uuid;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS sponsor_l3_id uuid;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS password text;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activated_by text;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activated_by_admin_id uuid;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activated_by_admin_name text;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activation_reason text;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_activated_at timestamptz;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS vip_duration_label text;
 
 -- Table des plans VIP achetés / activés par utilisateur
 CREATE TABLE IF NOT EXISTS public.user_plans (
@@ -53,6 +59,12 @@ CREATE TABLE IF NOT EXISTS public.user_plans (
 
 ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS amount numeric NOT NULL DEFAULT 0;
 ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS validity_days integer NOT NULL DEFAULT 7;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activated_by text;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activated_by_admin_id uuid;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activated_by_admin_name text;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activation_reason text;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_activated_at timestamptz;
+ALTER TABLE public.user_plans ADD COLUMN IF NOT EXISTS vip_duration_label text;
 
 -- Table de l'historique des transactions (bonus, pointage, investissement, retrait, admin, commission)
 CREATE TABLE IF NOT EXISTS public.transactions (

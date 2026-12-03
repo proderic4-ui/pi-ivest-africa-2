@@ -628,19 +628,89 @@ export async function purchaseVipPlanRpc(
   };
 }
 
+export interface AdminActivateVipOptions {
+  durationDays?: number | null;
+  reason?: string;
+  adminId?: string | null;
+  adminName?: string | null;
+}
+
+async function applyResilientTableUpdate(
+  supabase: SupabaseClient,
+  table: 'profiles' | 'user_plans',
+  rowId: string,
+  initialPayload: Record<string, unknown>
+): Promise<void> {
+  const payload = { ...initialPayload };
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (Object.keys(payload).length === 0) return;
+    const { error } = await supabase.from(table).update(payload).eq('id', rowId);
+    if (!error) return;
+    const missingCol = extractMissingColumn(error.message);
+    if (missingCol && missingCol in payload) {
+      delete payload[missingCol];
+      continue;
+    }
+    return;
+  }
+}
+
 /**
  * Activation VIP atomique par un administrateur vérifié côté serveur
- * (création user_plans + déblocage has_purchased + transaction + commissions N1/N2/N3).
+ * (création user_plans + déblocage has_purchased + traçabilité admin/durée/raison + commissions).
  */
 export async function adminActivateVipPlanRpc(
   supabase: SupabaseClient,
   targetUserId: string,
-  planId: string
+  planId: string,
+  options: AdminActivateVipOptions = {}
 ): Promise<VipPurchaseRpcResult> {
-  const { data, error } = await supabase.rpc('admin_activate_vip_plan', {
+  const cleanReason = (options.reason || '').trim();
+  if (!cleanReason) {
+    return {
+      success: false,
+      error: "La raison de l'activation VIP est obligatoire.",
+    };
+  }
+
+  const durationDays =
+    typeof options.durationDays === 'number' && Number.isFinite(options.durationDays)
+      ? options.durationDays
+      : null;
+
+  const cleanAdminName = (options.adminName || '').trim() || 'Administrateur';
+  const nowIso = new Date().toISOString();
+  const effectiveDays =
+    durationDays === null ? null : durationDays <= 0 || durationDays >= 36500 ? 36500 : durationDays;
+  const durationLabel =
+    effectiveDays === null
+      ? null
+      : effectiveDays >= 36500
+      ? 'À vie'
+      : `${effectiveDays} jours`;
+
+  let { data, error } = await supabase.rpc('admin_activate_vip_plan', {
     p_target_user_id: targetUserId,
     p_plan_id: planId,
+    p_duration_days: durationDays,
+    p_reason: cleanReason,
+    p_admin_name: cleanAdminName,
   });
+
+  let usedLegacySignature = false;
+  if (
+    error &&
+    (error.message?.toLowerCase().includes('could not find the function') ||
+      (error as { code?: string }).code === 'PGRST202')
+  ) {
+    usedLegacySignature = true;
+    const legacyRes = await supabase.rpc('admin_activate_vip_plan', {
+      p_target_user_id: targetUserId,
+      p_plan_id: planId,
+    });
+    data = legacyRes.data;
+    error = legacyRes.error;
+  }
 
   if (error) {
     return {
@@ -661,6 +731,32 @@ export async function adminActivateVipPlanRpc(
       success: false,
       error: parsed.error || "Impossible d'activer ce plan VIP.",
     };
+  }
+
+  // Enrichissement résilient si le schéma utilise encore l'ancienne signature 2-arg
+  if (usedLegacySignature) {
+    const trackingPayload: Record<string, unknown> = {
+      vip_activated_by: 'admin',
+      vip_activated_by_admin_id: options.adminId || null,
+      vip_activated_by_admin_name: cleanAdminName,
+      vip_activation_reason: cleanReason,
+      vip_activated_at: nowIso,
+    };
+    if (durationLabel) {
+      trackingPayload.vip_duration_label = durationLabel;
+    }
+
+    await applyResilientTableUpdate(supabase, 'profiles', targetUserId, trackingPayload);
+
+    if (parsed.user_plan_id) {
+      const planPayload: Record<string, unknown> = { ...trackingPayload };
+      if (effectiveDays !== null) {
+        planPayload.duration_days = effectiveDays;
+        planPayload.validity_days = effectiveDays;
+        planPayload.days_remaining = effectiveDays;
+      }
+      await applyResilientTableUpdate(supabase, 'user_plans', parsed.user_plan_id, planPayload);
+    }
   }
 
   if (typeof window !== 'undefined') {

@@ -47,6 +47,12 @@ export interface Profile {
   has_active_vip?: boolean;
   vip_name?: string | null;
   current_vip?: string | null;
+  vip_activated_by?: 'admin' | 'auto' | 'paiement' | string | null;
+  vip_activated_by_admin_id?: string | null;
+  vip_activated_by_admin_name?: string | null;
+  vip_activation_reason?: string | null;
+  vip_activated_at?: string | null;
+  vip_duration_label?: string | null;
   is_admin: boolean;
   role?: string | null;
   invitation_code: string | null;
@@ -74,6 +80,12 @@ export interface UserPlan {
   validity_days?: number;
   days_remaining?: number;
   status: 'active' | 'completed' | 'cancelled';
+  vip_activated_by?: 'admin' | 'auto' | 'paiement' | string | null;
+  vip_activated_by_admin_id?: string | null;
+  vip_activated_by_admin_name?: string | null;
+  vip_activation_reason?: string | null;
+  vip_activated_at?: string | null;
+  vip_duration_label?: string | null;
   created_at: string;
 }
 
