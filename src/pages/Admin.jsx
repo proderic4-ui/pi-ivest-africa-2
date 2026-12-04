@@ -756,6 +756,17 @@ export default function Admin({
     [allWithdrawals]
   );
 
+  const pendingRecharges = useMemo(() => {
+    return transactions.filter((tx) => {
+      const t = String(tx?.type || '').toLowerCase().trim();
+      const st = String((tx?.status ?? tx?.statut) || '').toLowerCase().trim();
+      const isRechargeType = t === 'recharge' || t === 'deposit' || t === 'depot' || t === 'dépôt';
+      const isPending = st === 'pending' || st === 'en_attente';
+      const isCompletedManual = st === 'completed_manual' || st === 'manual';
+      return isRechargeType && isPending && !isCompletedManual;
+    });
+  }, [transactions]);
+
   const filteredWithdrawals = useMemo(() => {
     if (withdrawalFilter === 'pending') return pendingWithdrawals;
     if (withdrawalFilter === 'paid') return paidWithdrawals;
@@ -2004,6 +2015,33 @@ export default function Admin({
     notifySuccess('Classement exporté en CSV (Excel).');
   };
 
+  // Actions Recharges (Validation atomique confirm_recharge)
+  const handleConfirmRecharge = async (tx) => {
+    setBusyKey(`recharge_${tx.id}`);
+    try {
+      const { data, error } = await supabase.rpc('confirm_recharge', {
+        p_transaction_id: tx.id,
+      });
+
+      if (error) {
+        notifyError(error.message || 'Erreur lors de la validation de la recharge.');
+        return;
+      }
+      if (data && data.success === false) {
+        notifyError(data.error || 'Erreur lors de la validation.');
+        return;
+      }
+
+      notifySuccess(`Recharge de ${formatFCFA(tx.amount || tx.montant || 0)} validée avec succès !`);
+      await fetchAdminData({ silent: true });
+      if (onRefreshCurrentUser) await onRefreshCurrentUser();
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : 'Erreur validation recharge.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   // Actions Retraits manuels (Validation / Refus atomiques)
   const handleMarkWithdrawalSuccess = async (withdrawal) => {
     setBusyKey(`credit_${withdrawal.id}`);
@@ -2609,9 +2647,10 @@ export default function Admin({
         )}
 
         {/* Sélecteur rapide mobile en plus du Drawer */}
-        <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+        <div className="bg-white rounded-2xl p-1.5 border border-slate-100 shadow-sm grid grid-cols-2 sm:grid-cols-6 gap-1.5">
           {[
             { key: 'withdrawals', label: `Retraits (${pendingWithdrawals.length})` },
+            { key: 'recharges', label: `Recharges (${pendingRecharges.length})` },
             { key: 'vip_users', label: `Actifs VIP (${activeVipUsersList.length})` },
             { key: 'leaderboard', label: 'Top Inviteurs' },
             { key: 'users', label: `Utilisateurs (${users.length})` },
@@ -3313,6 +3352,99 @@ export default function Admin({
                           </div>
                         </div>
                       )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* VUE RECHARGES EN ATTENTE                                          */}
+        {/* ================================================================ */}
+        {activeSection === 'recharges' && (
+          <div className="space-y-4">
+            <section className="bg-white rounded-3xl border border-slate-100 shadow-sm p-5 space-y-4">
+              <div>
+                <h1 className="text-xl font-serif font-bold text-slate-900">
+                  Recharges en attente ({pendingRecharges.length})
+                </h1>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Validez les recharges des utilisateurs. Chaque clic sur <strong>&laquo; Valider &raquo;</strong> crédite automatiquement le solde de l&apos;utilisateur de manière atomique. Pas de bouton &laquo; Tout valider &raquo;.
+                </p>
+              </div>
+            </section>
+
+            {loading ? (
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-8 text-center text-xs text-slate-500">
+                Chargement des recharges...
+              </div>
+            ) : pendingRecharges.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-10 text-center space-y-3">
+                <div className="w-14 h-14 rounded-full bg-emerald-100/80 text-emerald-700 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7" />
+                </div>
+                <p className="text-sm font-semibold text-slate-700">
+                  Aucune recharge en attente de validation
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {pendingRecharges.map((tx) => {
+                  const owner = usersById[tx.user_id];
+                  const gross = Number(tx.amount || tx.montant || 0);
+                  const ownerName = owner?.full_name || owner?.name || 'Utilisateur';
+                  const ownerPhone = owner?.phone ? formatDisplayPhone(owner.phone, owner.country) : tx.phone_number || 'Inconnu';
+                  const refCode = tx.reference || tx.sonarapay_reference || tx.saspay_payment_id || tx.id;
+
+                  return (
+                    <article
+                      key={tx.id}
+                      className="bg-white rounded-3xl border border-slate-100 shadow-sm p-4 sm:p-5 flex items-center justify-between gap-4 flex-wrap"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                            Recharge Mobile Money
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-lg bg-orange-50 border border-orange-200 text-[11px] font-bold text-orange-600">
+                            En attente
+                          </span>
+                        </div>
+                        <p className="text-sm font-extrabold text-slate-900 truncate">
+                          {ownerName}
+                        </p>
+                        <p className="text-xs font-mono-num font-semibold text-slate-600">
+                          Tél : {ownerPhone}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Demandée le {formatDateTimeFR(tx.created_at)} · Réf : {refCode}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Montant
+                          </p>
+                          <p className="text-xl font-black font-mono-num text-emerald-600">
+                            {formatFCFA(gross)}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busyKey === `recharge_${tx.id}`}
+                          onClick={() => handleConfirmRecharge(tx)}
+                          className="py-3 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition active:scale-[0.99] disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>
+                            {busyKey === `recharge_${tx.id}` ? 'Validation...' : 'Valider'}
+                          </span>
+                        </button>
+                      </div>
                     </article>
                   );
                 })}
