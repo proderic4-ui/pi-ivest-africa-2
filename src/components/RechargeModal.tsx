@@ -21,6 +21,7 @@ import {
 } from '../constants/config';
 import { supabase } from '../lib/supabase';
 import { Profile } from '../types';
+import { DEPOSIT_PHONE_WARNING_TEXT } from './TopWarningBanner';
 
 interface RechargeModalProps {
   isOpen: boolean;
@@ -881,6 +882,13 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
                 notre équipe officielle sur Telegram.
               </p>
 
+              <div
+                role="note"
+                className="rounded-xl bg-yellow-50 border-2 border-yellow-400 p-3 text-xs font-bold text-yellow-950 text-left leading-snug"
+              >
+                {DEPOSIT_PHONE_WARNING_TEXT}
+              </div>
+
               <a
                 href={TELEGRAM_SUPPORT_URL}
                 target="_blank"
@@ -1266,6 +1274,13 @@ export const RechargeModal: React.FC<RechargeModalProps> = ({
               <span className="text-base font-black text-[#5B2E91]">
                 {formatXOF(Math.max(0, Math.floor(Number(amount) || 0)))}
               </span>
+            </div>
+
+            <div
+              role="note"
+              className="rounded-2xl bg-yellow-50 border-2 border-yellow-400 p-3 text-xs font-bold text-yellow-950 leading-snug"
+            >
+              {DEPOSIT_PHONE_WARNING_TEXT}
             </div>
 
             <button

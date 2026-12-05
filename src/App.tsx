@@ -15,6 +15,8 @@ import { ProfileTab } from './components/ProfileTab';
 import { RechargeModal } from './components/RechargeModal';
 import { TeamTab } from './components/TeamTab';
 import { ToastContainer } from './components/Toast';
+import { TopWarningBanner } from './components/TopWarningBanner';
+import { DepositPhoneWarningModal } from './components/DepositPhoneWarningModal';
 import { WelcomeInfoModal } from './components/WelcomeInfoModal';
 import { WithdrawModal } from './components/WithdrawModal';
 import { formatFCFA, isUserAdmin } from './constants/config';
@@ -46,6 +48,7 @@ export default function App() {
     () => window.location.pathname === '/register'
   );
   const [showModal, setShowModal] = useState(true);
+  const [showSignupDepositPopup, setShowSignupDepositPopup] = useState(false);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [showRechargeModal, setShowRechargeModal] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -587,12 +590,38 @@ export default function App() {
     }
   }, [isAdminRoute, profile, navigateRoute]);
 
+  useEffect(() => {
+    if (!profile?.id) return;
+    try {
+      const pending = window.localStorage.getItem('pi_pending_signup_deposit_popup');
+      const alreadyShown = window.localStorage.getItem(
+        `pi_signup_deposit_popup_shown_${profile.id}`
+      );
+      if (pending && !alreadyShown) {
+        window.localStorage.setItem(
+          `pi_signup_deposit_popup_shown_${profile.id}`,
+          '1'
+        );
+        window.localStorage.removeItem('pi_pending_signup_deposit_popup');
+        setShowModal(false);
+        setShowSignupDepositPopup(true);
+      } else if (pending && alreadyShown) {
+        window.localStorage.removeItem('pi_pending_signup_deposit_popup');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [profile?.id]);
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#F6F5FA] flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <PiLogo size={56} />
-          <p className="text-sm font-semibold text-[#5B2E91]">Chargement de Pi Invest Africa...</p>
+      <div className="min-h-screen flex flex-col bg-[#F6F5FA]">
+        <TopWarningBanner />
+        <div className="flex-1 flex items-center justify-center">
+          <div className="flex flex-col items-center gap-3">
+            <PiLogo size={56} />
+            <p className="text-sm font-semibold text-[#5B2E91]">Chargement de Pi Invest Africa...</p>
+          </div>
         </div>
       </div>
     );
@@ -600,7 +629,8 @@ export default function App() {
 
   if (!session || !session.user) {
     return (
-      <>
+      <div className="min-h-screen flex flex-col">
+        <TopWarningBanner />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
         {!isRegisterRoute && (
           <WelcomeInfoModal isOpen={showModal} onClose={() => setShowModal(false)} />
@@ -616,37 +646,40 @@ export default function App() {
             await handleRefreshData();
           }}
         />
-      </>
+      </div>
     );
   }
 
   if (!profile) {
     return (
-      <div className="min-h-screen bg-[#F6F5FA] flex justify-center">
+      <div className="min-h-screen bg-[#F6F5FA] flex flex-col">
+        <TopWarningBanner />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-        <div className="w-full max-w-md min-h-screen bg-[#F6F5FA] md:border-x md:border-gray-200 p-6 flex flex-col items-center justify-center text-center space-y-4">
-          <PiLogo size={56} />
-          <h1 className="text-lg font-extrabold text-gray-900">Initialisation du profil...</h1>
-          <p className="text-xs text-gray-500 max-w-xs leading-relaxed">
-            {dataLoading
-              ? 'Récupération de votre portefeuille et de votre bonus de bienvenue...'
-              : 'Profil introuvable dans la table profiles. Vérifiez que le script schema.sql a bien été exécuté dans Supabase.'}
-          </p>
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={handleRefreshData}
-              className="min-h-[44px] px-4 rounded-xl bg-[#5B2E91] text-white font-bold text-xs"
-            >
-              Réessayer
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="min-h-[44px] px-4 rounded-xl bg-white border border-gray-200 text-gray-700 font-semibold text-xs"
-            >
-              Déconnexion
-            </button>
+        <div className="flex-1 flex justify-center">
+          <div className="w-full max-w-md min-h-screen bg-[#F6F5FA] md:border-x md:border-gray-200 p-6 flex flex-col items-center justify-center text-center space-y-4">
+            <PiLogo size={56} />
+            <h1 className="text-lg font-extrabold text-gray-900">Initialisation du profil...</h1>
+            <p className="text-xs text-gray-500 max-w-xs leading-relaxed">
+              {dataLoading
+                ? 'Récupération de votre portefeuille et de votre bonus de bienvenue...'
+                : 'Profil introuvable dans la table profiles. Vérifiez que le script schema.sql a bien été exécuté dans Supabase.'}
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={handleRefreshData}
+                className="min-h-[44px] px-4 rounded-xl bg-[#5B2E91] text-white font-bold text-xs"
+              >
+                Réessayer
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="min-h-[44px] px-4 rounded-xl bg-white border border-gray-200 text-gray-700 font-semibold text-xs"
+              >
+                Déconnexion
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -655,7 +688,8 @@ export default function App() {
 
   if (isAdminRoute && isUserAdmin(profile)) {
     return (
-      <>
+      <div className="min-h-screen flex flex-col">
+        <TopWarningBanner />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
         <Admin
           currentProfile={profile}
@@ -665,14 +699,23 @@ export default function App() {
           onError={handleErrorToast}
           onRefreshCurrentUser={handleRefreshData}
         />
-      </>
+      </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#E9E7F2] flex justify-center">
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      <WelcomeInfoModal isOpen={showModal} onClose={() => setShowModal(false)} />
+    <div className="min-h-screen bg-[#E9E7F2] flex flex-col">
+      <TopWarningBanner />
+      <div className="flex-1 flex justify-center">
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        <WelcomeInfoModal
+          isOpen={showModal && !showSignupDepositPopup}
+          onClose={() => setShowModal(false)}
+        />
+        <DepositPhoneWarningModal
+          isOpen={showSignupDepositPopup}
+          onClose={() => setShowSignupDepositPopup(false)}
+        />
 
       <div className="w-full max-w-md min-h-screen bg-[#F6F5FA] md:border-x md:border-gray-200 shadow-sm">
         {activeTab === 'home' && (
@@ -743,6 +786,7 @@ export default function App() {
         onError={handleErrorToast}
         onRefreshData={handleRefreshData}
       />
+      </div>
     </div>
   );
 }

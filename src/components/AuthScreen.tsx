@@ -190,6 +190,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         });
         clearPendingReferralCode();
 
+        try {
+          window.localStorage.setItem(
+            'pi_pending_signup_deposit_popup',
+            data.user?.id || 'pending'
+          );
+        } catch {
+          // ignore storage errors
+        }
+
         if (!data.session) {
           onSuccess(
             'Compte créé ! Si la confirmation email est activée dans Supabase, désactivez "Confirm email" dans Authentication > Providers > Email pour une connexion immédiate.'

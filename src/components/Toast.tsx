@@ -12,7 +12,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
 
   return (
     <div
-      className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] w-full max-w-md px-4 flex flex-col gap-2 pointer-events-none"
+      className="fixed top-12 left-1/2 -translate-x-1/2 z-[70] w-full max-w-md px-4 flex flex-col gap-2 pointer-events-none"
       role="status"
       aria-live="polite"
     >
