@@ -469,58 +469,57 @@ export default function Admin({
   const [networkModalUser, setNetworkModalUser] = useState(null);
   const [networkModalTab, setNetworkModalTab] = useState(1);
 
-  const [userWithdrawals, setUserWithdrawals] = useState([]);
-  const [userWithdrawalsLoading, setUserWithdrawalsLoading] = useState(false);
-  const [userWithdrawalFilter, setUserWithdrawalFilter] = useState('all');
-  const [userModalTab, setUserModalTab] = useState('vip'); // 'vip' | 'withdrawals'
+  const [withdrawalHistoryUser, setWithdrawalHistoryUser] = useState(null);
+  const [userWithdrawalsModalList, setUserWithdrawalsModalList] = useState([]);
+  const [userWithdrawalsModalLoading, setUserWithdrawalsModalLoading] = useState(false);
+  const [userWithdrawalsModalFilter, setUserWithdrawalsModalFilter] = useState('all');
 
   useEffect(() => {
-    if (!userDetailModalUser) {
-      setUserWithdrawals([]);
-      setUserModalTab('vip');
-      setUserWithdrawalFilter('all');
+    if (!withdrawalHistoryUser) {
+      setUserWithdrawalsModalList([]);
+      setUserWithdrawalsModalFilter('all');
       return;
     }
     let active = true;
-    async function fetchUserWithdrawals() {
-      setUserWithdrawalsLoading(true);
+    async function fetchWithdrawals() {
+      setUserWithdrawalsModalLoading(true);
       try {
         const { data, error } = await supabase
           .from('withdrawals')
           .select('*')
-          .eq('user_id', userDetailModalUser.id)
+          .eq('user_id', withdrawalHistoryUser.id)
           .order('created_at', { ascending: false });
 
         if (active) {
           if (!error && Array.isArray(data)) {
-            setUserWithdrawals(data);
+            setUserWithdrawalsModalList(data);
           } else {
-            const fallbackTxs = transactions.filter(
+            const fallback = transactions.filter(
               (tx) =>
-                tx.user_id === userDetailModalUser.id &&
+                tx.user_id === withdrawalHistoryUser.id &&
                 (String(tx.type || '').toLowerCase() === 'withdrawal' ||
                   String(tx.type || '').toLowerCase() === 'retrait')
             );
-            setUserWithdrawals(fallbackTxs);
+            setUserWithdrawalsModalList(fallback);
           }
         }
       } catch {
-        if (active) setUserWithdrawals([]);
+        if (active) setUserWithdrawalsModalList([]);
       } finally {
-        if (active) setUserWithdrawalsLoading(false);
+        if (active) setUserWithdrawalsModalLoading(false);
       }
     }
-    fetchUserWithdrawals();
+    fetchWithdrawals();
     return () => {
       active = false;
     };
-  }, [userDetailModalUser, transactions]);
+  }, [withdrawalHistoryUser, transactions]);
 
-  const userWithdrawalStats = useMemo(() => {
+  const userWithdrawalModalStats = useMemo(() => {
     let totalPaid = 0;
     let totalPending = 0;
     let totalRejected = 0;
-    for (const w of userWithdrawals) {
+    for (const w of userWithdrawalsModalList) {
       const info = getWithdrawalStatusInfo(w);
       const amt = Number(w.amount || w.montant || 0);
       if (info.key === 'paid') totalPaid += amt;
@@ -528,20 +527,20 @@ export default function Admin({
       else if (info.key === 'rejected') totalRejected += amt;
     }
     return { totalPaid, totalPending, totalRejected };
-  }, [userWithdrawals]);
+  }, [userWithdrawalsModalList]);
 
-  const filteredUserWithdrawals = useMemo(() => {
-    if (userWithdrawalFilter === 'pending') {
-      return userWithdrawals.filter((w) => getWithdrawalStatusInfo(w).key === 'pending');
+  const filteredUserWithdrawalsModalList = useMemo(() => {
+    if (userWithdrawalsModalFilter === 'pending') {
+      return userWithdrawalsModalList.filter((w) => getWithdrawalStatusInfo(w).key === 'pending');
     }
-    if (userWithdrawalFilter === 'paid') {
-      return userWithdrawals.filter((w) => getWithdrawalStatusInfo(w).key === 'paid');
+    if (userWithdrawalsModalFilter === 'paid') {
+      return userWithdrawalsModalList.filter((w) => getWithdrawalStatusInfo(w).key === 'paid');
     }
-    if (userWithdrawalFilter === 'rejected') {
-      return userWithdrawals.filter((w) => getWithdrawalStatusInfo(w).key === 'rejected');
+    if (userWithdrawalsModalFilter === 'rejected') {
+      return userWithdrawalsModalList.filter((w) => getWithdrawalStatusInfo(w).key === 'rejected');
     }
-    return userWithdrawals;
-  }, [userWithdrawals, userWithdrawalFilter]);
+    return userWithdrawalsModalList;
+  }, [userWithdrawalsModalList, userWithdrawalsModalFilter]);
 
   // Centre de notifications retraits temps réel (Cloche 🔔)
   const [notifOpen, setNotifOpen] = useState(false);
@@ -3188,6 +3187,15 @@ export default function Admin({
 
                         <button
                           type="button"
+                          onClick={() => setWithdrawalHistoryUser(u)}
+                          className="px-3 py-2.5 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-[#5B2E91] text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <Wallet className="w-3.5 h-3.5 shrink-0" />
+                          <span>Historique retraits</span>
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={resolvedProfile?.id === u.id}
                           onClick={() => setDeleteModalUser(u)}
                           className="col-span-2 sm:col-span-3 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border border-red-200 p-2.5 rounded-xl transition flex items-center justify-center space-x-1.5 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
@@ -4919,251 +4927,277 @@ export default function Admin({
                 </div>
               </div>
 
-               {/* Onglets : Historique VIP / Retraits */}
-               <div className="px-5 pt-3 bg-white border-b border-slate-100 flex items-center gap-2 shrink-0">
-                 <button
-                   type="button"
-                   onClick={() => setUserModalTab('vip')}
-                   className={`px-4 py-2 rounded-t-xl text-xs font-bold transition border-b-2 ${
-                     userModalTab === 'vip'
-                       ? 'bg-purple-50/80 text-[#5B2E91] border-[#5B2E91]'
-                       : 'text-slate-500 border-transparent hover:text-slate-800'
-                   }`}
-                 >
-                   Historique VIP ({userVipHistory.length})
-                 </button>
-                 <button
-                   type="button"
-                   onClick={() => setUserModalTab('withdrawals')}
-                   className={`px-4 py-2 rounded-t-xl text-xs font-bold transition border-b-2 ${
-                     userModalTab === 'withdrawals'
-                       ? 'bg-purple-50/80 text-[#5B2E91] border-[#5B2E91]'
-                       : 'text-slate-500 border-transparent hover:text-slate-800'
-                   }`}
-                 >
-                   Retraits ({userWithdrawals.length})
-                 </button>
-               </div>
+              {/* Section Historique VIP */}
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3 bg-white">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Crown className="w-4 h-4 text-[#F5A623]" />
+                    <h4 className="text-sm font-extrabold text-slate-900">
+                      Historique VIP ({userVipHistory.length})
+                    </h4>
+                  </div>
+                  {currentVipLabel !== 'Aucun' && (
+                    <button
+                      type="button"
+                      disabled={busyKey === `vip_cancel_${liveUser.id}`}
+                      onClick={() => handleCancelVipForUser(liveUser)}
+                      className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold transition disabled:opacity-50"
+                    >
+                      {busyKey === `vip_cancel_${liveUser.id}`
+                        ? 'Résiliation...'
+                        : 'Résilier VIP actif'}
+                    </button>
+                  )}
+                </div>
 
-               {/* Contenu selon l'onglet actif */}
-               <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 bg-white">
-                 {userModalTab === 'vip' ? (
-                   <>
-                     <div className="flex items-center justify-between gap-2">
-                       <div className="flex items-center gap-2">
-                         <Crown className="w-4 h-4 text-[#F5A623]" />
-                         <h4 className="text-sm font-extrabold text-slate-900">
-                           Historique VIP ({userVipHistory.length})
-                         </h4>
-                       </div>
-                       {currentVipLabel !== 'Aucun' && (
-                         <button
-                           type="button"
-                           disabled={busyKey === `vip_cancel_${liveUser.id}`}
-                           onClick={() => handleCancelVipForUser(liveUser)}
-                           className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold transition disabled:opacity-50"
-                         >
-                           {busyKey === `vip_cancel_${liveUser.id}`
-                             ? 'Résiliation...'
-                             : 'Résilier VIP actif'}
-                         </button>
-                       )}
-                     </div>
+                {userVipHistory.length === 0 ? (
+                  <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center space-y-2">
+                    <Crown className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-600">
+                      Aucune activation VIP enregistrée pour cet utilisateur.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {userVipHistory.map((item) => {
+                      const isAdminAct = item.activatedBySource === 'admin';
+                      return (
+                        <div
+                          key={item.entryId}
+                          className="rounded-2xl border border-slate-100 bg-[#faf9fd] p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2.5 py-0.5 rounded-full bg-purple-50 text-[#5B2E91] border border-purple-200 text-xs font-extrabold">
+                                {item.vipDisplay}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isAdminAct
+                                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                    : 'bg-sky-50 text-sky-700 border-sky-200'
+                                }`}
+                              >
+                                {isAdminAct ? 'Manuel (Admin)' : 'Payé / Auto'}
+                              </span>
+                              <span className="text-[11px] font-semibold text-slate-600">
+                                Durée : {item.durationLabel}
+                              </span>
+                            </div>
 
-                     {userVipHistory.length === 0 ? (
-                       <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center space-y-2">
-                         <Crown className="w-8 h-8 text-slate-300 mx-auto" />
-                         <p className="text-xs font-semibold text-slate-600">
-                           Aucune activation VIP enregistrée pour cet utilisateur.
-                         </p>
-                       </div>
-                     ) : (
-                       <div className="space-y-2.5">
-                         {userVipHistory.map((item) => {
-                           const isAdminAct = item.activatedBySource === 'admin';
-                           return (
-                             <div
-                               key={item.entryId}
-                               className="rounded-2xl border border-slate-100 bg-[#faf9fd] p-3.5 space-y-2"
-                             >
-                               <div className="flex items-center justify-between gap-2 flex-wrap">
-                                 <div className="flex items-center gap-2 flex-wrap">
-                                   <span className="px-2.5 py-0.5 rounded-full bg-purple-50 text-[#5B2E91] border border-purple-200 text-xs font-extrabold">
-                                     {item.vipDisplay}
-                                   </span>
-                                   <span
-                                     className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                       isAdminAct
-                                         ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                         : 'bg-sky-50 text-sky-700 border-sky-200'
-                                     }`}
-                                   >
-                                     {isAdminAct ? 'Manuel (Admin)' : 'Payé / Auto'}
-                                   </span>
-                                   <span className="text-[11px] font-semibold text-slate-600">
-                                     Durée : {item.durationLabel}
-                                   </span>
-                                 </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                item.isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {item.statusLabel}
+                            </span>
+                          </div>
 
-                                 <span
-                                   className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                                     item.isActive
-                                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                       : 'bg-slate-100 text-slate-600 border-slate-200'
-                                   }`}
-                                 >
-                                   {item.statusLabel}
-                                 </span>
-                               </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1 border-t border-slate-200/70">
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Qui a activé
+                              </span>
+                              <span className="font-bold text-[#5B2E91]">
+                                {item.activatedByLabel}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Quand
+                              </span>
+                              <span className="font-mono-num font-semibold text-slate-800">
+                                {formatDateTimeFR(item.activatedAt)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Raison
+                              </span>
+                              <span className="font-semibold text-slate-800">
+                                {item.reason}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {/* MODAL : HISTORIQUE RETRAITS UTILISATEUR */}
+      {withdrawalHistoryUser && (() => {
+        const liveUser = usersById[withdrawalHistoryUser.id] || withdrawalHistoryUser;
+        const uCountry = findCountryByInput(liveUser.country, liveUser.phone);
+        const countryName = liveUser.country || uCountry?.name || 'Zone XOF';
+        const displayName = liveUser.full_name || liveUser.name || `Membre ${countryName}`;
+        const displayPhone = formatDisplayPhone(liveUser.phone || '', liveUser.country);
 
-                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1 border-t border-slate-200/70">
-                                 <div>
-                                   <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                                     Qui a activé
-                                   </span>
-                                   <span className="font-bold text-[#5B2E91]">
-                                     {item.activatedByLabel}
-                                   </span>
-                                 </div>
-                                 <div>
-                                   <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                                     Quand
-                                   </span>
-                                   <span className="font-mono-num font-semibold text-slate-800">
-                                     {formatDateTimeFR(item.activatedAt)}
-                                   </span>
-                                 </div>
-                                 <div>
-                                   <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                                     Raison
-                                   </span>
-                                   <span className="font-semibold text-slate-800">
-                                     {item.reason}
-                                   </span>
-                                 </div>
-                               </div>
-                             </div>
-                           );
-                         })}
-                       </div>
-                     )}
-                   </>
-                 ) : (
-                   <div className="space-y-4">
-                     {/* 3 petits cadres en haut */}
-                     <div className="grid grid-cols-3 gap-2">
-                       <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3 text-center">
-                         <p className="text-[10px] text-emerald-700 font-bold uppercase">Total Reçu</p>
-                         <p className="text-sm sm:text-base font-black font-mono-num text-emerald-800 mt-0.5">
-                           {formatFCFA(userWithdrawalStats.totalPaid)}
-                         </p>
-                       </div>
-                       <div className="rounded-2xl bg-orange-50 border border-orange-200 p-3 text-center">
-                         <p className="text-[10px] text-orange-700 font-bold uppercase">Total En cours</p>
-                         <p className="text-sm sm:text-base font-black font-mono-num text-orange-800 mt-0.5">
-                           {formatFCFA(userWithdrawalStats.totalPending)}
-                         </p>
-                       </div>
-                       <div className="rounded-2xl bg-red-50 border border-red-200 p-3 text-center">
-                         <p className="text-[10px] text-red-700 font-bold uppercase">Total Refusé</p>
-                         <p className="text-sm sm:text-base font-black font-mono-num text-red-800 mt-0.5">
-                           {formatFCFA(userWithdrawalStats.totalRejected)}
-                         </p>
-                       </div>
-                     </div>
+        return (
+          <div
+            onClick={() => setWithdrawalHistoryUser(null)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-withdrawal-history-title"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl max-h-[90vh] flex flex-col bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden"
+            >
+              <div className="bg-gradient-to-r from-[#5B2E91] to-[#7438B8] text-white p-5 space-y-3 shrink-0">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 id="user-withdrawal-history-title" className="text-lg font-serif font-bold">
+                      {uCountry?.flag || '🌍'} Retraits de {displayName}
+                    </h3>
+                    <p className="text-xs text-purple-100 mt-0.5 font-mono-num">
+                      {displayPhone} · {countryName}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWithdrawalHistoryUser(null)}
+                    className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
 
-                     {/* Filtre en haut : Tous / En cours / Reçu / Refusé */}
-                     <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-                       {[
-                         { key: 'all', label: `Tous (${userWithdrawals.length})` },
-                         { key: 'pending', label: 'En cours' },
-                         { key: 'paid', label: 'Reçu' },
-                         { key: 'rejected', label: 'Refusé' },
-                       ].map((pill) => {
-                         const active = userWithdrawalFilter === pill.key;
-                         return (
-                           <button
-                             key={pill.key}
-                             type="button"
-                             onClick={() => setUserWithdrawalFilter(pill.key)}
-                             className={`px-3 py-1.5 rounded-full text-xs font-semibold transition shrink-0 ${
-                               active
-                                 ? 'bg-[#5B2E91] text-white shadow-xs'
-                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                             }`}
-                           >
-                             {pill.label}
-                           </button>
-                         );
-                       })}
-                     </div>
+                {/* 3 petits cadres en haut */}
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5 text-center">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">Total Reçu</p>
+                    <p className="text-sm font-black font-mono-num text-emerald-300 mt-0.5">
+                      {formatFCFA(userWithdrawalModalStats.totalPaid)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5 text-center">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">Total En cours</p>
+                    <p className="text-sm font-black font-mono-num text-amber-300 mt-0.5">
+                      {formatFCFA(userWithdrawalModalStats.totalPending)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 border border-white/15 p-2.5 text-center">
+                    <p className="text-[10px] text-purple-200 uppercase font-semibold">Total Refusé</p>
+                    <p className="text-sm font-black font-mono-num text-rose-300 mt-0.5">
+                      {formatFCFA(userWithdrawalModalStats.totalRejected)}
+                    </p>
+                  </div>
+                </div>
+              </div>
 
-                     {/* Liste des retraits */}
-                     {userWithdrawalsLoading ? (
-                       <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center text-xs text-slate-500">
-                         Chargement des retraits...
-                       </div>
-                     ) : filteredUserWithdrawals.length === 0 ? (
-                       <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center space-y-2">
-                         <ArrowUpRight className="w-8 h-8 text-slate-300 mx-auto" />
-                         <p className="text-xs font-semibold text-slate-600">
-                           Aucun retrait trouvé dans cette catégorie pour cet utilisateur.
-                         </p>
-                       </div>
-                     ) : (
-                       <div className="space-y-2.5">
-                         {filteredUserWithdrawals.map((w) => {
-                           const statusInfo = getWithdrawalStatusInfo(w);
-                           const amt = Number(w.amount || w.montant || 0);
-                           const method = w.method || w.operator || w.operateur || w.payment_method || 'Mobile Money';
-                           const phone = w.phone || w.phone_number || w.reception_phone || liveUser.phone || 'Non renseigné';
-                           const dateStr = formatDateTimeFR(w.created_at);
+              {/* Corps de la modale */}
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 bg-white">
+                {/* Filtre en haut : Tous / En cours / Reçu / Refusé */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  {[
+                    { key: 'all', label: `Tous (${userWithdrawalsModalList.length})` },
+                    { key: 'pending', label: 'En cours' },
+                    { key: 'paid', label: 'Reçu' },
+                    { key: 'rejected', label: 'Refusé' },
+                  ].map((pill) => {
+                    const active = userWithdrawalsModalFilter === pill.key;
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => setUserWithdrawalsModalFilter(pill.key)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold transition shrink-0 ${
+                          active
+                            ? 'bg-[#5B2E91] text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-                           return (
-                             <div
-                               key={w.id || Math.random()}
-                               className="rounded-2xl border border-slate-100 bg-[#faf9fd] p-3.5 space-y-2"
-                             >
-                               <div className="flex items-center justify-between gap-2 flex-wrap">
-                                 <div className="flex items-center gap-2 flex-wrap">
-                                   <span className="px-2.5 py-0.5 rounded-full bg-purple-50 text-[#5B2E91] border border-purple-200 text-xs font-extrabold font-mono-num">
-                                     {formatFCFA(amt)}
-                                   </span>
-                                   <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
-                                     {method}
-                                   </span>
-                                 </div>
-                                 <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusInfo.badgeClass}`}>
-                                   {statusInfo.label}
-                                 </span>
-                               </div>
+                {/* Liste des retraits */}
+                {userWithdrawalsModalLoading ? (
+                  <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center text-xs text-slate-500">
+                    Chargement des retraits...
+                  </div>
+                ) : filteredUserWithdrawalsModalList.length === 0 ? (
+                  <div className="rounded-2xl bg-[#f4f3f8] border border-slate-100 p-8 text-center space-y-2">
+                    <ArrowUpRight className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-600">
+                      Aucun retrait trouvé dans cette catégorie pour cet utilisateur.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredUserWithdrawalsModalList.map((w) => {
+                      const statusInfo = getWithdrawalStatusInfo(w);
+                      const amt = Number(w.amount || w.montant || 0);
+                      const method = w.method || w.operator || w.operateur || w.payment_method || 'Wave / Orange Money';
+                      const phone = w.phone || w.phone_number || w.reception_phone || liveUser.phone || 'Non renseigné';
+                      const dateStr = formatDateTimeFR(w.created_at);
 
-                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-200/75">
-                                 <div>
-                                   <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                                     Numéro de téléphone
-                                   </span>
-                                   <span className="font-mono-num font-semibold text-slate-900">
-                                     {phone}
-                                   </span>
-                                 </div>
-                                 <div>
-                                   <span className="text-[10px] font-semibold uppercase text-slate-500 block">
-                                     Date
-                                   </span>
-                                   <span className="font-mono-num font-semibold text-slate-800">
-                                     {dateStr}
-                                   </span>
-                                 </div>
-                               </div>
-                             </div>
-                           );
-                         })}
-                       </div>
-                     )}
-                   </div>
-                 )}
-               </div>
+                      return (
+                        <div
+                          key={w.id || Math.random()}
+                          className="rounded-2xl border border-slate-100 bg-[#faf9fd] p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2.5 py-0.5 rounded-full bg-purple-50 text-[#5B2E91] border border-purple-200 text-xs font-extrabold font-mono-num">
+                                {formatFCFA(amt)}
+                              </span>
+                              <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                                {method}
+                              </span>
+                            </div>
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusInfo.badgeClass}`}>
+                              {statusInfo.label}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-200/75">
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Numéro
+                              </span>
+                              <span className="font-mono-num font-semibold text-slate-900">
+                                {phone}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500 block">
+                                Date
+                              </span>
+                              <span className="font-mono-num font-semibold text-slate-800">
+                                {dateStr}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Bouton Fermer */}
+              <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setWithdrawalHistoryUser(null)}
+                  className="px-5 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition"
+                >
+                  Fermer
+                </button>
+              </div>
             </div>
           </div>
         );
